@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pakfin"
+version = "0.1.0"
+description = "Agentic financial research assistant for Pakistan's financial market"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "pandas>=2.2,<4",
+    "pydantic-settings>=2.8,<3",
+    "python-dotenv>=1,<2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8,<10",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"

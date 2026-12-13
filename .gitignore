@@ -1,0 +1,15 @@
+.venv/
+data/
+chroma_db/
+.env*
+!.env.example
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+chroma_documents/
+financial_documents/
