@@ -16,6 +16,7 @@ from pakfin.providers.financial_data import (
     FinancialDataProvider,
 )
 from pakfin.schemas import DateRange
+from pakfin.research.answer import format_research_answer, prepare_answer_for_display
 from pakfin.tools.external_data import fetch_external_data
 
 
@@ -104,6 +105,49 @@ def render_historical_search(
 
     _render_outcome(st, dataset, outcome)
     return outcome
+
+
+def render_research_ui(st: object, graph: object | None) -> dict[str, object] | None:
+    """Render natural-language research through the injected LangGraph workflow."""
+
+    st.title("PakFin financial research")
+    question = st.text_area(
+        "Ask a financial research question",
+        height=120,
+        placeholder="For example: What was ABC's closing price on 2 January 2024?",
+    )
+    if not st.button("Research"):
+        return None
+    if not isinstance(question, str) or not question.strip():
+        st.warning("Enter a research question before submitting.")
+        return None
+    if graph is None or not callable(getattr(graph, "invoke", None)):
+        st.error(
+            "AI research could not initialize. Check that PAKFIN_CHAT_MODEL_PROVIDER, "
+            "PAKFIN_CHAT_MODEL, and PAKFIN_LLM_API_KEY are set in your local .env and "
+            "that the model integration is installed. The API key is checked when a "
+            "research request is sent."
+        )
+        return None
+
+    try:
+        result = graph.invoke({"question": question})
+    except Exception:
+        st.error("The research workflow is unavailable. Please try again later.")
+        return None
+    if not isinstance(result, dict) or not isinstance(result.get("answer"), dict):
+        st.error("The research workflow returned no structured answer.")
+        return None
+
+    answer = result["answer"]
+    try:
+        display_answer = prepare_answer_for_display(answer)
+        rendered = format_research_answer(display_answer)
+    except Exception:
+        st.error("The research answer could not be validated safely and was withheld.")
+        return None
+    st.markdown(rendered)
+    return display_answer.model_dump(mode="python")
 
 
 def _render_outcome(st: object, dataset: HistoricalDataset, outcome: HistoricalSearchOutcome) -> None:

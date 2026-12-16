@@ -47,6 +47,39 @@ def test_dotenv_file_can_supply_local_settings(tmp_path: Path) -> None:
     assert settings.chat_model == "example-model"
 
 
+def test_openai_api_key_is_used_as_fallback_when_pakfin_key_is_missing(
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("OPENAI_API_KEY=legacy-test-key\n")
+
+    settings = Settings(_env_file=env_file)
+
+    assert settings.llm_api_key is not None
+    assert settings.llm_api_key.get_secret_value() == "legacy-test-key"
+    assert "legacy-test-key" not in repr(settings)
+
+
+def test_pakfin_key_takes_precedence_over_conflicting_openai_alias_without_exposing_values(
+    tmp_path: Path,
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "PAKFIN_LLM_API_KEY=pakfin-test-key\n"
+        "OPENAI_API_KEY=openai-test-key\n"
+    )
+
+    with pytest.warns(RuntimeWarning, match="PAKFIN_LLM_API_KEY takes precedence") as warning:
+        settings = Settings(_env_file=env_file)
+
+    assert settings.llm_api_key is not None
+    assert settings.llm_api_key.get_secret_value() == "pakfin-test-key"
+    assert "pakfin-test-key" not in str(warning)
+    assert "openai-test-key" not in str(warning)
+    assert "pakfin-test-key" not in repr(settings)
+    assert "openai-test-key" not in repr(settings)
+
+
 def test_invalid_log_level_is_rejected() -> None:
     with pytest.raises(ValidationError):
         settings_without_dotenv(log_level="VERBOSE")

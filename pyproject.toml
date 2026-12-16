@@ -9,9 +9,13 @@ description = "Agentic financial research assistant for Pakistan's financial mar
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "langchain>=1,<2",
+    "langchain-openai>=1,<2",
+    "langgraph>=1,<2",
     "pandas>=2.2,<4",
     "pydantic-settings>=2.8,<3",
     "python-dotenv>=1,<2",
+    "streamlit>=1.40,<2",
 ]
 
 [project.optional-dependencies]

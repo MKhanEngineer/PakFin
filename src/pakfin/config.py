@@ -3,8 +3,9 @@
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+import warnings
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 LogLevel = Literal["CRITICAL", "ERROR", "WARNING", "INFO", "DEBUG"]
@@ -35,7 +36,29 @@ class Settings(BaseSettings):
     financial_data_provider: str | None = None
 
     llm_api_key: SecretStr | None = None
+    # Compatibility with the conventional OpenAI variable name. The PakFin
+    # prefixed setting remains canonical; conflicts produce a value-free warning.
+    openai_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias="OPENAI_API_KEY",
+        repr=False,
+    )
     financial_data_api_key: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def resolve_llm_api_key_alias(self) -> "Settings":
+        pakfin_key = self.llm_api_key.get_secret_value() if self.llm_api_key else None
+        openai_key = self.openai_api_key.get_secret_value() if self.openai_api_key else None
+        if pakfin_key and openai_key and pakfin_key != openai_key:
+            warnings.warn(
+                "PAKFIN_LLM_API_KEY and OPENAI_API_KEY differ; "
+                "PAKFIN_LLM_API_KEY takes precedence.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+        if not pakfin_key and openai_key:
+            self.llm_api_key = self.openai_api_key
+        return self
 
     @field_validator("log_level", mode="before")
     @classmethod

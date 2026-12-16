@@ -1,138 +1,182 @@
 # PakFin
 
-PakFin is a Pakistan-focused financial research assistant. It is being developed with Spec-Kit and Spec-Driven Development. The current implementation focuses on reading local PSX historical prices safely, reporting coverage, and keeping optional provider data separate from historical observations.
+PakFin is an early-stage, Pakistan-focused financial research assistant. It combines local Pakistan Stock Exchange (PSX) historical price data with a natural-language research workflow designed to keep claims connected to their sources.
 
-## Problem and objectives
+## Project overview
 
-Historical market data can be incomplete or out of date, while external data may have different dates and sources. PakFin aims to make the source and period of each value clear, preserve missing-data information, and avoid presenting unsupported values as facts.
+PakFin currently provides a Streamlit interface for historical price searches and financial research questions. Its first data source is a local PSX CSV dataset. A configured OpenAI model can interpret a research question and route it through one explicit LangGraph workflow; the workflow collects available evidence, validates its source references, and returns a structured answer.
 
-Current objectives:
+The application can start without model credentials. AI research requires a configured model and API key. Historical price lookup uses the local dataset and does not require an OpenAI request.
 
-- Use the downloaded PSX CSV as the primary source for historical price searches.
-- Report actual coverage and unobserved calendar dates without filling gaps.
-- Keep provider identity, source reference, observation time, and retrieval time with provider-supplied results.
-- Preserve the original PSX datasets and backups.
-- Build toward evidence-grounded financial research, company comparisons, and document reports through the specifications in `specs/001-financial-research/`.
+## Problem PakFin aims to solve
 
-## Current features
+Financial research can mix historical prices, live data, reported facts, and interpretation without making their dates or sources clear. Missing records may also be mistaken for zero values or filled with unsupported assumptions.
 
-Implemented and covered by the current test suite:
+PakFin aims to make the source, period, coverage, and limitations of available information visible, and to avoid presenting unsupported claims or citations as facts.
 
-- Read-only CSV loading, row validation, duplicate/conflict reporting, and structured symbol/date queries.
-- Historical search view with local-first lookup, source coverage, historical labels, and visible calendar gaps.
-- Separate display of provider-supplied results, including current/live labels and provider/source timestamps.
-- Graceful unavailable output when a provider is not configured or fails.
-- A provider-neutral result and adapter boundary with status validation and bounded retries. No production financial-data provider is selected.
-- PSX refresh utility that writes validated staged files rather than overwriting the protected source files.
-- Environment-based settings and credential redaction in application logs.
+## Project goals
 
-The task plan currently records the foundation and User Story 1 tasks through T022 as complete. US2 research answers, US3 company comparison, and US4 document research/reporting remain planned and are not implemented.
+- Make local PSX historical prices searchable by symbol and date range.
+- Show actual data coverage and unobserved calendar dates without filling gaps.
+- Support natural-language questions through a structured research workflow.
+- Preserve source references and distinguish facts, analysis, assumptions, and unavailable information.
+- Add company comparison and real financial-document research in later development.
 
-## Technology
+## Current implemented features
 
-Declared project dependencies in `pyproject.toml`:
+- Read and validate the local PSX CSV, report malformed or duplicate rows, and query prices by symbol and date range.
+- Display historical observations, source coverage, and unobserved calendar dates in a separate Historical prices tab.
+- Accept natural-language research questions in a Financial research tab.
+- Use a LangGraph workflow for interpretation, source selection, tool execution, evidence validation, and answer handoff.
+- Define LangChain tools for historical prices, document search, and optional external market data behind explicit boundaries.
+- Validate research schemas and source IDs, reject unsupported citations, and label findings and answer limitations.
+- Display provider-supplied market values separately from local historical observations, including provider and timestamp metadata when such a provider is supplied.
+- Fail safely when model configuration or a research source is unavailable; the local historical-search interface can still start without model credentials.
 
-- Python 3.14
-- pandas
-- Pydantic Settings (with Pydantic)
-- python-dotenv
-- pytest for development and validation
+The application currently supplies an unavailable document retriever. Document-search integration is exercised with fakes in tests, but real document retrieval is not implemented or connected.
 
-The UI code is written against Streamlit, but Streamlit is not currently declared in `pyproject.toml`. LangChain, LangGraph, Chroma, and a concrete financial-data provider are not part of the current declared application dependencies or implemented workflows.
+## How PakFin works
+
+1. The app loads local PSX history from the configured CSV path.
+2. A user can search that data by symbol and dates, or submit a natural-language question.
+3. For AI research, the configured chat model returns structured routing information. LangGraph selects the requested source tools and gathers their results.
+4. The evidence boundary checks findings against returned source references. The answer formatter renders the supported findings and states unavailable information and limitations.
+
+```text
+Streamlit interface
+  ├── Historical prices ──> Local PSX CSV ──> Structured price query
+  └── Financial research ──> OpenAI via LangChain ──> LangGraph workflow
+                                              ├── Historical price tool
+                                              ├── Document retriever boundary (unavailable in app)
+                                              └── Optional market provider boundary (no provider configured)
+                                                        ↓
+                                          Evidence checks and answer formatting
+```
+
+The model is used to interpret and route requests. The current answer composer reuses validated findings; it is not a general financial-analysis engine.
+
+## Technology stack
+
+- **Python 3.14** — application language; `pyproject.toml` currently requires Python `>=3.14,<3.15`.
+- **Streamlit** — the browser-based application and its two tabs.
+- **LangChain** — structured chat-model setup and research tools.
+- **LangGraph** — the single explicit workflow that routes a request through source tools and validation.
+- **OpenAI integration (`langchain-openai`)** — provides the OpenAI chat-model integration when configured. The configured test model is `gpt-6-luna`.
+- **Pydantic and Pydantic Settings** — validate structured research data and load environment configuration.
+- **pandas** — read and query tabular PSX data.
+- **pytest** — run the automated test suite; declared in the `dev` optional dependency group.
+- **Spec-Kit / spec-driven development** — organize requirements, plans, task tracking, and implementation in `specs/001-financial-research/`.
 
 ## Project structure
 
 ```text
 .
 ├── src/pakfin/
-│   ├── config.py                 # Environment settings
-│   ├── logging_config.py         # Logging and secret redaction
-│   ├── schemas.py                # Historical market data models
-│   ├── data/                     # Read-only CSV loading and queries
-│   ├── providers/                # Optional financial-data boundary
-│   ├── tools/                    # Provider execution boundary
-│   └── ui/                       # Historical-search view
-├── streamlit_app.py              # Streamlit entrypoint
-├── download_psx.py               # Optional staged data refresh utility
+│   ├── config.py                 # Environment-based settings
+│   ├── data/                     # PSX CSV loading, validation, and queries
+│   ├── providers/                # External financial-data contract
+│   ├── research/                 # LangGraph workflow, model factory, evidence, answers
+│   ├── tools/                    # Historical, document, and provider research tools
+│   ├── ui/                       # Historical-search and research views
+│   └── schemas.py                # Validated domain and research models
+├── streamlit_app.py              # Application entry point and workflow assembly
 ├── tests/                        # Unit, integration, and end-to-end tests
-├── specs/001-financial-research/ # Specification, plan, contracts, tasks
-├── .specify/                     # Spec-Kit templates and workflows
-├── .agents/skills/               # Repository Spec-Kit skills
-├── data/                         # Local PSX datasets; ignored by Git
-├── history.md                    # Development history and handover
-└── pyproject.toml                # Package and test configuration
+├── specs/001-financial-research/ # Specification, plan, contracts, and task list
+├── .specify/                     # Spec-Kit project configuration and templates
+├── .env.example                  # Safe local configuration template
+├── history.md                    # Development history and handover notes
+└── pyproject.toml                # Python requirements and pytest configuration
 ```
 
-`ingest.py` is a legacy monthly-summary indexing script and is not part of the current structured historical-search flow.
+Local PSX data files are expected under `data/` and are not included in Git.
 
-## Installation
+## Installation instructions
 
-PakFin requires Python 3.14. From the project root, create and activate a virtual environment, then install the package and development dependencies:
+PakFin requires Python 3.14. Clone the repository and install the runtime package from the project root:
 
 ```bash
-python -m venv .venv
-. .venv/bin/activate
+git clone <repository-url>
+cd PakFin
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+```
+
+To install pytest as well for development, install the `dev` extra:
+
+```bash
 python -m pip install -e '.[dev]'
 ```
 
-On Windows PowerShell, activate the environment with:
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
-
-The PSX data files are not included in Git. Provide `data/psx_5year_data.csv` and, where applicable, `data/psx_5year_data_original_backup.csv` locally. These files are protected inputs and application reads do not modify them.
+The local PSX dataset is not distributed with this repository. Place the dataset at the configured path, `data/psx_5year_data.csv`, or set `PAKFIN_PSX_DATA_PATH` to a local file.
 
 ## Environment configuration
 
-Copy the safe example file for local configuration:
+Copy `.env.example` to `.env`:
 
 ```bash
 cp .env.example .env
 ```
 
-`.env` is ignored by Git. Settings use the `PAKFIN_` prefix. The example lists the available names, including:
+For OpenAI-backed research, configure these values in your local `.env`:
 
-- `PAKFIN_LOG_LEVEL`
-- `PAKFIN_DATA_DIR`, `PAKFIN_PSX_DATA_PATH`, `PAKFIN_PSX_BACKUP_PATH`
-- `PAKFIN_FINANCIAL_DOCUMENTS_DIR`, `PAKFIN_VECTOR_STORE_DIR`
-- `PAKFIN_CHAT_MODEL`, `PAKFIN_CHAT_MODEL_PROVIDER`, `PAKFIN_EMBEDDING_MODEL`
-- `PAKFIN_FINANCIAL_DATA_PROVIDER`
-- `PAKFIN_LLM_API_KEY`, `PAKFIN_FINANCIAL_DATA_API_KEY`
-
-No model or financial-data provider is enabled by default. The repository does not include credentials or a concrete provider adapter.
-
-## Running the application
-
-The entrypoint is `streamlit_app.py`. The intended launch command is:
-
-```bash
-streamlit run streamlit_app.py
+```env
+PAKFIN_CHAT_MODEL_PROVIDER=openai
+PAKFIN_CHAT_MODEL=gpt-6-luna
+PAKFIN_LLM_API_KEY=your_openai_api_key_here
 ```
 
-Streamlit is not currently declared as a dependency, so a fresh installation using only `.[dev]` does not provide the command. The app has been tested through a Streamlit-compatible test double; launching it in a real Streamlit runtime has not been verified.
+Replace the placeholder locally with your own API key. Do not commit `.env` or share your key. The repository ignores `.env`; `.env.example` is a template and contains no real credentials. No OpenAI request is made just by starting the application. A valid key is needed when submitting an AI research question.
 
-## Running tests
+Other settings, including the PSX data paths and log level, are listed in `.env.example` and use the `PAKFIN_` prefix.
 
-Run the full test suite from the project root:
+## How to run the application
+
+From the project root, start Streamlit with:
 
 ```bash
-python -m pytest -q
+.venv/bin/python -m streamlit run streamlit_app.py
 ```
 
-The latest recorded full-suite run passed **70 tests**. Tests use temporary or synthetic data and do not write to the protected source datasets.
+Open the local URL printed by Streamlit. The Historical prices tab searches the local dataset. The Financial research tab requires the configured model settings and a valid API key to process questions; missing configuration does not prevent the app from starting.
 
-## Development status
+## How to run tests
 
-The repository task list marks T001–T022 complete, including historical lookup, provider boundaries, the search view, and its tests. The next incomplete task is T023, which starts US2 schema tests. US2, US3, and US4 are not implemented; their specifications and task breakdown are planning artifacts, not evidence of completed features.
+Install the `dev` extra if pytest is not already installed, then run the full suite:
 
-See [history.md](history.md) for the session-by-session record and [tasks.md](specs/001-financial-research/tasks.md) for task status.
+```bash
+.venv/bin/python -m pytest -q
+```
 
-## Known limitations
+The last verified full test suite passed **164 tests**. These automated tests include fake model, provider, retriever, and UI boundaries where live services are not configured.
 
-- There is no selected or configured production financial-data provider. Provider behavior is exercised with fakes.
-- Streamlit is not declared in the project dependencies, and the real application runtime has not been launched in this environment.
-- Natural-language research answers, document retrieval/reporting, and company comparisons are not implemented.
-- Unobserved dates do not prove that PSX was open; no trading calendar is bundled.
-- `download_psx.py` requires external source packages for its concrete refresh adapters; those packages are not declared in the project manifest. Use the staged-output protections and review refresh results before use.
-- `ingest.py` is a legacy vector-indexing script, not the current market-query path.
+## Current limitations
+
+- Browser-based inspection of the running UI is pending; the last runtime preparation confirmed server startup and an HTTP response, but did not visually inspect the tabs in a browser.
+- A real OpenAI API request has not been verified. Model configuration and factory behavior have been checked without sending a request.
+- Real financial-document ingestion and retrieval are not implemented. The application uses an unavailable retriever boundary; document workflows are tested with fakes.
+- No production external financial-data provider is configured. Provider behavior is represented by a contract and tested with fakes.
+- Evidence checks validate source identity and basic provenance, but stronger semantic relevance, freshness, requested-period alignment, and document-completeness checks remain future work.
+- Company comparison, charts, and trusted calculation workflows are not implemented.
+- Performance targets, user testing, and broader specification success-rate thresholds have not been measured.
+- Local PSX coverage depends on the dataset supplied by the user; missing calendar dates are not necessarily missing trading sessions.
+
+PakFin does not provide verified investment recommendations or complete real-time market information. It does not guarantee returns or provide personalized investment instructions.
+
+## Future development plans
+
+The remaining Spec-Kit tasks describe possible next work, subject to scope and source decisions:
+
+- Build deterministic company comparison metrics and a comparison view.
+- Implement document ingestion, indexing, retrieval, and source-location display using a suitable financial-document corpus.
+- Select and integrate a production financial-data provider if one is approved and suitable.
+- Strengthen evidence relevance, freshness, period alignment, completeness, and calculation validation.
+- Complete browser-based and usability verification, protected-data integrity checks, and performance evaluation.
+
+These items are planned work and are not current application capabilities.
+
+## Project status
+
+The historical price search and the US2 natural-language research workflow are implemented. The last verified full suite passed **164 tests**. Runtime dependencies are declared in `pyproject.toml`, and OpenAI model settings are documented for local configuration.
+
+Live model behavior, browser-based UI inspection, document retrieval, and a production financial-data provider remain unverified or unimplemented as described above. The project is under active development; see [`history.md`](history.md) for verification notes and [`tasks.md`](specs/001-financial-research/tasks.md) for the current task breakdown.
