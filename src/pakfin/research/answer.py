@@ -16,6 +16,18 @@ from pakfin.schemas import (
     SourceReference,
 )
 
+_LIVE_METRIC_LABELS = {
+    "live:latest_close": "Latest close",
+    "live:previous_close": "Previous close",
+    "live:daily_change": "Daily change",
+    "live:sma20": "SMA20",
+    "live:sma50": "SMA50",
+    "live:rsi14": "RSI14",
+    "live:support30": "30-day support",
+    "live:resistance30": "30-day resistance",
+    "live:signal": "Trend / signal",
+}
+
 
 def prepare_answer_for_display(
     answer: ResearchAnswer | Mapping[str, Any],
@@ -142,6 +154,10 @@ def format_research_answer(answer: ResearchAnswer | Mapping[str, Any]) -> str:
     if validated.data_classification.value != "historical":
         lines.extend(["", f"Data classification: {validated.data_classification.value}."])
 
+    key_metrics = _format_key_metrics(validated)
+    if key_metrics:
+        lines.extend(["", "## Key Metrics", *key_metrics])
+
     sections = (
         (FindingKind.FACT, "Facts"),
         (FindingKind.CALCULATION, "Calculations"),
@@ -178,6 +194,24 @@ def format_research_answer(answer: ResearchAnswer | Mapping[str, Any]) -> str:
                 lines.append(f"- {_format_source(source)}")
 
     return "\n".join(lines)
+
+
+def _format_key_metrics(answer: ResearchAnswer) -> list[str]:
+    by_prefix: dict[str, ResearchFinding] = {}
+    for finding in answer.findings:
+        prefix = finding.finding_id.rsplit(":", 1)[0]
+        if prefix in _LIVE_METRIC_LABELS and prefix not in by_prefix:
+            by_prefix[prefix] = finding
+    lines: list[str] = []
+    for prefix, label in _LIVE_METRIC_LABELS.items():
+        finding = by_prefix.get(prefix)
+        if finding is None:
+            continue
+        if finding.value is None:
+            lines.append(f"- **{label}:** {finding.claim}")
+            continue
+        lines.append(f"- **{label}:** {_format_value(finding.value, finding.unit)}")
+    return lines
 
 
 def _format_finding(

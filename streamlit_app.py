@@ -30,8 +30,14 @@ class _ResearchInterpretation(BaseModel):
     date_range: DateRange | None = None
     metrics: list[str] = Field(default_factory=list)
     source_requirements: list[
-        Literal["historical_market", "financial_document", "external_market"]
+        Literal[
+            "historical_market",
+            "live_market_signal",
+            "financial_document",
+            "external_market",
+        ]
     ] = Field(default_factory=list)
+    live_market_symbol: str | None = None
     include_live_data: bool = False
     investment_advice_requested: bool = False
     needs_clarification: bool = False
@@ -67,11 +73,14 @@ def build_configured_research_graph(
 
     def interpret(question: str) -> dict[str, object]:
         response = structured_interpreter.invoke(
-            "Interpret this Pakistan financial research request. Return only routing "
-            "metadata: intent, PSX symbols, optional date range and metrics, required "
-            "evidence source types, whether live data is requested, and a clarification "
-            "question if identity/period/metric meaning is essential but ambiguous. "
-            "Set investment_advice_requested for guaranteed-return or personalized "
+            "Interpret this financial research request. Return only routing metadata: "
+            "intent, symbols, optional date range and metrics, required evidence source "
+            "types, the live market symbol when live market data is needed, whether live "
+            "data is requested, and a clarification question if identity/period/metric "
+            "meaning is essential but ambiguous. Use historical_market only for PSX CSV "
+            "symbols; use live_market_signal for gold, global tickers, live prices, "
+            "support/resistance, RSI, moving averages, and technical signals. Set "
+            "investment_advice_requested for guaranteed-return or personalized "
             "buy/sell/investment instructions. "
             "Do not answer the financial question or invent evidence.\n\n"
             f"Question: {question}"
@@ -99,6 +108,7 @@ def build_configured_research_graph(
         evidence_validator=validate_evidence,
         answer_generator=compose_answer,
         default_historical_period=dataset.source_period,
+        known_symbols=dataset.symbols,
         max_retries=1,
         checkpointer=checkpointer or MemorySaver(),
     )
@@ -142,13 +152,18 @@ def _compose_answer_from_validated_evidence(
         "limitations": validated.get("limitations", []),
     }
     prompt = (
-        "Summarize the user's historical financial question using only this validated "
-        "evidence. Return a concise summary and at most four qualitative trend-analysis "
-        "claims. Do not add prices, percentages, dates, causes, recommendations, live "
-        "market claims, or sources that are not present in the evidence. Each analysis "
-        "claim must cite at least two supplied source IDs that support its comparison. "
-        "If the evidence does not establish a trend, return an empty analysis list. "
-        "State source gaps and limitations plainly.\n\nValidated evidence:\n"
+        "Write a concise professional analyst-style answer for the user's financial "
+        "question using only this validated evidence. Open with a one-sentence takeaway "
+        "and return at most four qualitative analysis claims. You may reuse only exact "
+        "values, dates, trends, signals, reasons, and source IDs present in the evidence. "
+        "Do not invent prices, percentages, dates, causes, recommendations, news, EPS, "
+        "forecasts, or sources. If live market evidence is present, explain support/resistance "
+        "and the rule-based signal reasons, and retain the not-financial-advice disclaimer "
+        "from the evidence. "
+        "Each analysis claim must cite at least two supplied source IDs that support it; "
+        "if only one source ID is supplied, cite that source. If the evidence does not "
+        "establish a trend, return an empty analysis list. State source gaps and "
+        "limitations plainly.\n\nValidated evidence:\n"
         + json.dumps(evidence, ensure_ascii=True, separators=(",", ":"))
     )
     try:
@@ -179,12 +194,13 @@ def _compose_answer_from_validated_evidence(
         if value is not None
         for number in re.findall(r"\d+(?:\.\d+)?", str(value))
     }
+    minimum_citations = 1 if len(sources) == 1 else 2
     accepted_analysis: list[dict[str, object]] = []
     for index, item in enumerate(synthesis.analysis, start=1):
         cited_ids = list(dict.fromkeys(item.source_ids))
         if (
             not item.claim.strip()
-            or len(cited_ids) < 2
+            or len(cited_ids) < minimum_citations
             or any(source_id not in allowed_source_ids for source_id in cited_ids)
             or not set(re.findall(r"\d+(?:\.\d+)?", item.claim)).issubset(evidence_numbers)
         ):
@@ -226,7 +242,9 @@ def main(
             # the local historical search view.
             research_graph = None
 
-    research_tab, historical_tab = st.tabs(["Financial research", "Historical prices"])
+    st.set_page_config(page_title="PakFin", page_icon="📊", layout="wide")
+    st.markdown("<div style='text-align:center;padding:1.4rem 0 .35rem'><h1 style='margin:0'>PakFin</h1><div style='color:#8b8b8b;font-size:.95rem'>Knowledge-grounded PSX &amp; gold research</div></div>", unsafe_allow_html=True)
+    research_tab, historical_tab = st.tabs(["Chat", "Historical Price Explorer"])
     with research_tab:
         render_research_ui(st, research_graph)
     with historical_tab:

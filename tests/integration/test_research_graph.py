@@ -8,6 +8,7 @@ from pakfin.schemas import DateRange
 def build_graph(
     *, interpreter, tools, evidence_validator, answer_generator,
     default_historical_period: DateRange | None = None,
+    known_symbols=None,
 ):
     """Load the planned T033 graph builder with explicit fake dependencies."""
     from pakfin.research import graph
@@ -20,6 +21,7 @@ def build_graph(
         evidence_validator=evidence_validator,
         answer_generator=answer_generator,
         default_historical_period=default_historical_period,
+        known_symbols=known_symbols,
     )
 
 
@@ -93,8 +95,13 @@ class FakeAnswerGenerator:
         }
 
 
-def fixture_graph(interpretation: dict[str, object], *, fail_tool: str | None = None):
-    question = "fixture question"
+def fixture_graph(
+    interpretation: dict[str, object],
+    *,
+    question: str = "fixture question",
+    fail_tool: str | None = None,
+    known_symbols=None,
+):
     events: list[str] = []
     interpreter = FakeInterpreter({question: interpretation})
 
@@ -123,6 +130,13 @@ def fixture_graph(interpretation: dict[str, object], *, fail_tool: str | None = 
                 "source_references": [{"source_id": "report:p4", "source_type": "financial_document"}],
             },
         ),
+        "live_market_signal": tool(
+            "live_market_signal",
+            {
+                "findings": [{"finding_id": "signal-1", "kind": "fact", "source_ids": ["live:GC=F"]}],
+                "source_references": [{"source_id": "live:GC=F", "source_type": "external_market"}],
+            },
+        ),
         "external_market_lookup": tool(
             "external_market_lookup",
             {
@@ -138,6 +152,7 @@ def fixture_graph(interpretation: dict[str, object], *, fail_tool: str | None = 
         tools=tools,
         evidence_validator=evidence_validator,
         answer_generator=answer_generator,
+        known_symbols=known_symbols,
     )
     return graph, question, tools, evidence_validator, answer_generator, events
 
@@ -386,3 +401,58 @@ def test_tool_failure_does_not_leak_raw_exception_detail() -> None:
     assert answer.calls
     assert result["answer"]["status"] == "unavailable"
     assert "do-not-display" not in repr(result["answer"])
+
+
+def test_gold_query_routes_to_live_market_signal() -> None:
+    question = "What is the current gold price, support/resistance, and technical signal right now?"
+    graph, _, tools, evidence, answer, events = fixture_graph(
+        {"request_id": "req-gold", "intent": "research", "source_requirements": []},
+        question=question,
+    )
+
+    result = invoke(graph, question)
+
+    assert tools["live_market_signal"].calls == [{"symbol": "gold"}]
+    assert tools["historical_price_lookup"].calls == []
+    assert tools["financial_document_search"].calls == []
+    assert tools["external_market_lookup"].calls == []
+    assert "live_market_signal" in events
+    assert evidence.calls and answer.calls
+    assert result["answer"]["source_references"][0]["source_id"] == "live:GC=F"
+
+
+def test_hbl_current_levels_query_routes_to_live_and_historical_tools() -> None:
+    question = "Analyze HBL stock with current price levels, trend, and historical context."
+    graph, _, tools, evidence, answer, _ = fixture_graph(
+        {
+            "request_id": "req-hbl-live",
+            "intent": "research",
+            "symbols": ["HBL"],
+            "source_requirements": ["historical_market"],
+        },
+        question=question,
+    )
+
+    result = invoke(graph, question)
+
+    assert tools["live_market_signal"].calls == [{"symbol": "HBL"}]
+    assert tools["historical_price_lookup"].calls == [{"symbol": "HBL"}]
+    assert evidence.calls and answer.calls
+    assert {source["source_id"] for source in result["answer"]["source_references"]} == {
+        "psx:row:2",
+        "live:GC=F",
+    }
+
+
+def test_ticker_outside_historical_csv_routes_to_live_market_signal() -> None:
+    question = "What is AAPL trading at?"
+    graph, _, tools, _, _, _ = fixture_graph(
+        {"request_id": "req-aapl", "intent": "research", "source_requirements": []},
+        question=question,
+        known_symbols=["HBL"],
+    )
+
+    invoke(graph, question)
+
+    assert tools["live_market_signal"].calls == [{"symbol": "AAPL"}]
+    assert tools["historical_price_lookup"].calls == []

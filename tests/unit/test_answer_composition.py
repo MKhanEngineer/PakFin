@@ -129,3 +129,99 @@ def test_synthesis_failure_keeps_validated_facts_and_discloses_analysis_failure(
     rendered = format_research_answer(prepare_answer_for_display(answer))
     assert "Validated historical facts are available" in rendered
     assert "synthesis failed" in rendered
+
+
+def live_validated_evidence() -> dict[str, object]:
+    source_id = "live_market:GC=F:2026-12-17"
+    return {
+        "request_id": "req-live",
+        "status": "complete",
+        "summary": "Rule-based live signal.",
+        "findings": [
+            {
+                "finding_id": "live:latest_close:GC=F",
+                "kind": "fact",
+                "claim": "GC=F latest close was 3721.0.",
+                "value": 3721.0,
+                "unit": "USD",
+                "period": "2026-12-17",
+                "source_ids": [source_id],
+                "calculation_definition": None,
+                "evidence_status": "verified",
+            },
+            {
+                "finding_id": "live:rsi14:GC=F",
+                "kind": "calculation",
+                "claim": "GC=F RSI14 was 45.9494.",
+                "value": 45.9494,
+                "unit": "index",
+                "period": "2026-12-17",
+                "source_ids": [source_id],
+                "calculation_definition": "14-session Wilder RSI from closing prices.",
+                "evidence_status": "verified",
+            },
+            {
+                "finding_id": "live:signal:GC=F",
+                "kind": "analysis",
+                "claim": "Rule-based trend is Sideways and signal is HOLD / NEUTRAL for GC=F.",
+                "value": None,
+                "unit": None,
+                "period": "2026-12-17",
+                "source_ids": [source_id],
+                "calculation_definition": None,
+                "evidence_status": "verified",
+            },
+        ],
+        "source_references": [
+            {
+                "source_id": source_id,
+                "source_type": "external_market",
+                "title_or_name": "yfinance yfinance_live (GC=F)",
+                "source_uri_or_reference": "yfinance:GC=F",
+                "observation_time": "2026-12-17",
+                "publication_date": None,
+                "retrieved_at": "2026-12-17T00:00:00+00:00",
+                "page_number": None,
+                "section_path": None,
+            }
+        ],
+        "coverage": {
+            "requested_period": None,
+            "returned_period": None,
+            "unobserved_calendar_dates": [],
+            "notes": ["Live market source: yfinance_live."],
+        },
+        "unavailable_items": [],
+        "limitations": [
+            "Rule-based technical indicator for educational/research use only, not financial advice."
+        ],
+        "generated_at": "2026-12-17T00:00:00+00:00",
+        "data_classification": "live",
+    }
+
+
+def test_live_answer_renders_key_metrics_and_single_source_analysis() -> None:
+    synthesizer = FakeSynthesizer(
+        {
+            "summary": "GC=F is sideways with a HOLD / NEUTRAL rule-based signal.",
+            "analysis": [
+                {
+                    "claim": "RSI14 supports a neutral signal for GC=F.",
+                    "source_ids": ["live_market:GC=F:2026-12-17"],
+                }
+            ],
+        }
+    )
+
+    answer = _compose_answer_from_validated_evidence(
+        live_validated_evidence(), synthesizer=synthesizer
+    )
+    rendered = format_research_answer(prepare_answer_for_display(answer))
+
+    assert "support/resistance" in synthesizer.prompts[0]
+    assert "not-financial-advice" in synthesizer.prompts[0]
+    assert "## Key Metrics" in rendered
+    assert "- **Latest close:** 3721.0 USD" in rendered
+    assert "- **RSI14:** 45.9494 index" in rendered
+    assert "not financial advice" in rendered
+    assert len([item for item in answer["findings"] if item["kind"] == "analysis"]) == 2

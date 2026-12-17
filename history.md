@@ -1,6 +1,6 @@
 # PakFin Project History and Handover
 
-Updated: 2026-12-15
+Updated: 2026-12-17
 
 ## Project
 
@@ -349,3 +349,61 @@ At the start of each development session, read this file and `specs/001-financia
 - Final `financial_document_search` tool verification: `chunks=1`, `first_source_id=psx_monthly:HBL:2024-01`, text `Stock HBL in 2024-01: Open 110.83, Close 111.18, ...`.
 - Final Chroma+memory+observability smoke (question: “Search financial documents for HBL monthly price summary in January 2024.”): status `complete`, source_count 24, document_sources 1, latency 26.105s, model_calls 2, tools `['historical_price_lookup', 'historical_price_lookup', 'financial_document_search', 'financial_document_search']`, long_term_findings 1.
 - Final pytest re-run after documentation: `170 passed, 1 warning in 3.99s`.
+
+## 2026-12-17 — Free live market feed and deterministic signals
+
+### Changes
+
+- Added dependency `yfinance>=1,<2` to `pyproject.toml`; installed environment already had yfinance 1.8.0.
+- Added `src/pakfin/providers/live_market.py` with no-key yfinance fetch, gold aliases (`gold`/`XAU`/`GC=F`), PSX `.KA` heuristic, explicit global tickers, optional `PKR=X` conversion for gold, JSON cache in `data/cache/`, and cache fallback with structured error info.
+- Added `src/pakfin/analysis/signals.py` with deterministic SMA20/SMA50, Wilder RSI14, 30-day support/resistance, trend/rule-based signal, reasons, and the required disclaimer.
+- Added tests covering ticker aliases, bullish/bearish/sideways/overbought signal paths, and cache fallback.
+
+### Verified results
+
+- `.venv/bin/python -m pytest -q`: **176 passed, 1 warning in 12.25s**.
+- Live gold (`GC=F`, source `yfinance_live`, as of 2026-12-17): latest close 3721.0, previous close 3638.800048828125, daily change 2.259%, PKR/XAU approx 1026586.7445, SMA20 3688.875, SMA50 3902.82, RSI14 45.9494, support 3425.2, resistance 4157.7002, trend Sideways, signal HOLD / NEUTRAL.
+- Live HBL (`HBL.KA`, source `yfinance_live`, as of 2026-12-16): latest close 287.8599853515625, previous close 287.1700134277344, daily change 0.2403%, SMA20 297.0375, SMA50 295.9408, RSI14 38.5892, support 280.26, resistance 318.99, trend Sideways, signal HOLD / NEUTRAL.
+- No Streamlit UI, protected CSV, or `.env` files were changed.
+
+## 2026-12-17 — Step 2 live signal wiring
+
+### Changes
+
+- Added `live_market_signal` to `src/pakfin/tools/research_tools.py` with injectable fetcher/signal computer, normalized structured output, and safe unavailable payloads.
+- Wired `live_market_signal` into `src/pakfin/research/graph.py`: source routing for gold/XAU/live prices/support/resistance/RSI/moving averages/technical signals, ticker-not-in-CSV detection via `known_symbols`, tool payloads, source labels, and evidence findings for exact market metrics, trend/signal, reasons, source provenance, and disclaimer notes.
+- Made minimal `streamlit_app.py` wiring only: added `live_market_signal` and `live_market_symbol` to the structured interpreter, passed `known_symbols=dataset.symbols`, and upgraded the synthesis prompt for grounded analyst-style Markdown with exact values, single-source analysis when needed, and the not-financial-advice disclaimer.
+- Added `## Key Metrics` rendering in `src/pakfin/research/answer.py` from validated live findings only.
+- Added unit/integration coverage for the live tool, gold/HBL/unknown-ticker routing, and live answer rendering.
+
+### Verified results
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **182 passed, 1 warning in 2.61s**.
+- Gold smoke question: “What is the current gold price, support/resistance, RSI, and rule-based signal right now?” Tools used: `['live_market_signal', 'live_market_signal', 'external_market_lookup', 'external_market_lookup']`. Result status `partial`; source `live_market:GC=F:2026-12-17`; Key Metrics excerpt: “Latest close: 3731.3999 USD”, “RSI14: 46.6958 index”, “30-day support: 3425.2 USD”, “30-day resistance: 4157.7002 USD”, “Trend / signal: Rule-based trend is Sideways and signal is HOLD / NEUTRAL for GC=F.”
+- HBL smoke question: “Analyze HBL stock with current price levels, trend, and historical context.” Tools used: `['historical_price_lookup', 'historical_price_lookup', 'live_market_signal', 'live_market_signal', 'external_market_lookup', 'external_market_lookup']`. Result status `partial`; Key Metrics excerpt: “Latest close: 287.86 PKR”, “RSI14: 38.5892 index”, “30-day support: 280.26 PKR”, “30-day resistance: 318.99 PKR”, “Trend / signal: Rule-based trend is Sideways and signal is HOLD / NEUTRAL for HBL.KA.”
+- No protected CSV or `.env` files were changed, and no full Streamlit/UI redesign was attempted.
+
+## 2026-12-17 — Step 3 presentation-ready Streamlit UI
+
+### Changes
+
+- Updated the app header to PakFin with the requested concise subtitle and kept the two-tab layout as AI Research Assistant and Historical Price Explorer.
+- Reworked the assistant view with a compact gold (`GC=F`) and watched PSX symbol snapshot (default HBL), latest close, 30-day support/resistance, RSI14, signal, cache/offline messaging, and educational disclaimer.
+- Added three demo starter prompts, Streamlit chat input/history, persistent LangGraph `thread_id`, and a New Chat Session control. Kept Run Trace & Observability collapsed below each latest answer.
+- Cleaned long-term memory controls for adding/removing watched symbols and viewing saved findings. Historical CSV search remains local-first and retains provider fallback labels.
+- API/cache failures show concise UI messages without raw tracebacks.
+
+### Verified results
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **182 passed, 1 warning in 3.37s** (existing ChromaDB `asyncio.iscoroutinefunction` deprecation warning).
+- Streamlit startup smoke: `.venv/bin/streamlit run streamlit_app.py --server.headless true --server.port 8765` started successfully and printed `Local URL: http://localhost:8765`; terminated cleanly by the 18-second smoke timeout (`Stopping...`, exit 124).
+- Files modified: `streamlit_app.py`, `src/pakfin/ui/views.py`, and `history.md`. `data/psx_5year_data.csv` and `.env` were not modified.
+
+## 2026-12-17 — Chat UI crash, memory isolation, and clean conversation layout
+
+- Fixed the `summary` NameError by restoring session-history and long-term-memory recording inside `_record_turn`; removed the misplaced market-snapshot code. Rebuilt the default screen as a centered, minimal chat with subdued prompt chips, message bubbles, bottom chat input, compact session/watchlist/saved-findings sidebar, and a quiet historical-data tab. Removed the top-of-chat market dashboard. Replies now show the grounded conversational summary and at most the single latest-close fact needed for context; source IDs and tool/latency/model details live in a collapsed Sources & Trace expander.
+- Added `PAKFIN_LONG_TERM_MEMORY_PATH` support and an autouse pytest fixture that redirects all tests to a `tmp_path` memory file. Removed polluted findings from the real `data/long_term_memory.json`; it now has an empty `past_findings` list and no ABC/test/fixture markers. No change to `.env` or the PSX CSV.
+- Render check: Streamlit `AppTest` for `streamlit_app.py` — **zero exceptions**; tabs rendered as `Chat` and `Historical Price Explorer`.
+- Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q` — **182 passed, 1 warning in 3.12s** (existing ChromaDB coroutine deprecation warning). The real long-term memory remained clean after the suite.
+- Live query: “What is the current gold price and should I watch it?” — OpenAI synthesis used live yfinance data. UI reply: “GC=F’s rule-based reading is Sideways with a HOLD / NEUTRAL signal; evidence is limited to the live yfinance feed, with no validated external result, and is for educational/research use only—not financial advice.\n\nGC=F latest close was 3732.8999.” Signal inputs included close 3732.8999 USD (2026-12-17), support 3425.2, resistance 4157.7002, RSI14 46.8018. Trace: 11.903s, 2 model calls, `live_market_signal` and `external_market_lookup`.
+- Live query: “Tell me about HBL stock” — OpenAI synthesis used historical lookup and Chroma monthly summaries. UI reply: “HBL’s supplied monthly snapshots are mixed, with gains in some months offset by declines in others; daily price data runs through 2026-12-07. The evidence contains no company fundamentals, news, or forecasts.” Trace: 26.451s, 2 model calls, `historical_price_lookup` and `financial_document_search`.

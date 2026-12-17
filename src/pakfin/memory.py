@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ DEFAULT_MEMORY_PATH = Path("data/long_term_memory.json")
 def _memory_path(path: str | Path | None = None) -> Path:
     if path is not None:
         return Path(path)
+    configured_path = os.getenv("PAKFIN_LONG_TERM_MEMORY_PATH")
+    if configured_path:
+        return Path(configured_path)
     settings = get_settings()
     data_dir = Path(settings.data_dir)
     return data_dir / "long_term_memory.json"

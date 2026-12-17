@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Any, Literal
 from uuid import uuid4
 
 from langchain_core.tools import BaseTool, tool
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from pakfin.analysis.signals import DISCLAIMER, compute_signals
 from pakfin.data.market_queries import query_historical_prices
 from pakfin.data.csv_loader import HistoricalDataset
+from pakfin.providers.live_market import fetch_live_market
 from pakfin.providers.financial_data import (
     ExternalDataUnavailable,
     ExternalMarketRequest,
@@ -96,6 +99,19 @@ class DocumentSearchInput(BaseModel):
         return symbols
 
 
+class LiveMarketInput(BaseModel):
+    """Symbol or asset alias for a live quote and deterministic signal."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    symbol: str = Field(min_length=1)
+
+    @field_validator("symbol", mode="before")
+    @classmethod
+    def normalize_symbol(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
 class ExternalMarketInput(BaseModel):
     """Requested market metrics and period for the optional provider boundary."""
 
@@ -130,6 +146,8 @@ def build_research_tools(
     *,
     document_retriever: object,
     provider: FinancialDataProvider | None = None,
+    live_market_fetcher: Callable[..., Any] | None = None,
+    signal_computer: Callable[[list[Any]], dict[str, Any]] | None = None,
 ) -> list[BaseTool]:
     """Build validated research tools using injected, testable service boundaries."""
 
@@ -189,6 +207,53 @@ def build_research_tools(
             raise ValueError("document retriever must return a sequence of records")
         return [_record_as_dict(record) for record in records]
 
+    @tool("live_market_signal", args_schema=LiveMarketInput)
+    def live_market_signal(symbol: str) -> dict[str, object]:
+        """Fetch a live or cached quote and compute deterministic technical signals."""
+        quote_: Any
+        try:
+            fetcher = live_market_fetcher or fetch_live_market
+            quote_ = fetcher(symbol)
+            if hasattr(quote_, "model_dump"):
+                quote_ = quote_.model_dump(mode="json")
+            if not isinstance(quote_, dict):
+                raise ValueError("live market fetcher returned an invalid result")
+            if quote_.get("source") not in ("yfinance_live", "cache_fallback"):
+                return _unavailable_live_signal(symbol, quote_)
+            history = quote_.get("history") or []
+            computer = signal_computer or compute_signals
+            signals = computer(history)
+            if hasattr(signals, "model_dump"):
+                signals = signals.model_dump(mode="json")
+            if not isinstance(signals, dict) or signals.get("latest_close") is None:
+                return _unavailable_live_signal(symbol, quote_)
+        except Exception:
+            return _unavailable_live_signal(symbol, {})
+
+        return {
+            "symbol": quote_.get("symbol") or symbol,
+            "ticker": quote_.get("ticker") or symbol,
+            "source": quote_.get("source"),
+            "retrieved_at": datetime.now(timezone.utc).isoformat(),
+            "as_of": quote_.get("as_of"),
+            "latest_close": signals.get("latest_close"),
+            "previous_close": signals.get("previous_close"),
+            "daily_change_pct": signals.get("daily_change_pct"),
+            "sma_20": signals.get("sma_20"),
+            "sma_50": signals.get("sma_50"),
+            "rsi_14": signals.get("rsi_14"),
+            "support_30d": signals.get("support_30d"),
+            "resistance_30d": signals.get("resistance_30d"),
+            "trend": signals.get("trend"),
+            "signal": signals.get("signal"),
+            "reasons": list(signals.get("reasons") or []),
+            "currency": quote_.get("currency"),
+            "disclaimer": signals.get("disclaimer") or DISCLAIMER,
+            "pkr_per_usd": quote_.get("pkr_per_usd"),
+            "latest_close_pkr_approx": quote_.get("latest_close_pkr_approx"),
+            "error": quote_.get("error"),
+        }
+
     @tool("external_market_lookup", args_schema=ExternalMarketInput)
     def external_market_lookup(
         symbol: str,
@@ -215,9 +280,36 @@ def build_research_tools(
         for research_tool in (
             historical_price_lookup,
             financial_document_search,
+            live_market_signal,
             external_market_lookup,
         )
     ]
+
+
+def _unavailable_live_signal(symbol: str, quote: Mapping[str, Any]) -> dict[str, object]:
+    return {
+        "symbol": quote.get("symbol") or symbol,
+        "ticker": quote.get("ticker") or symbol,
+        "source": "unavailable",
+        "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "as_of": quote.get("as_of"),
+        "latest_close": None,
+        "previous_close": None,
+        "daily_change_pct": None,
+        "sma_20": None,
+        "sma_50": None,
+        "rsi_14": None,
+        "support_30d": None,
+        "resistance_30d": None,
+        "trend": None,
+        "signal": None,
+        "reasons": [],
+        "currency": quote.get("currency"),
+        "disclaimer": DISCLAIMER,
+        "pkr_per_usd": None,
+        "latest_close_pkr_approx": None,
+        "error": quote.get("error") or "Live market data is unavailable.",
+    }
 
 
 def _record_as_dict(record: object) -> dict[str, object]:

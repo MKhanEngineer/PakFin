@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from typing import Any
 from uuid import uuid4
 
 from pakfin.data.csv_loader import HistoricalDataset
 from pakfin.data.market_queries import PriceQueryResult, PriceQueryStatus, query_historical_prices
-from pakfin.memory import add_past_finding, clear_memory, get_watched_symbols, set_watched_symbols
-from pakfin.observability import PakFinCallbackHandler, RunTrace, maybe_enable_langsmith
+from pakfin.memory import add_past_finding, get_watched_symbols, set_watched_symbols
+from pakfin.observability import PakFinCallbackHandler, RunTrace
 from pakfin.providers.financial_data import (
     ExternalDataUnavailable,
     ExternalMarketRequest,
@@ -84,6 +85,7 @@ def render_historical_search(
     default_end = source_period.end if source_period else date.today()
 
     st.title("Historical PSX price search")
+    st.caption("Search the local PSX history dataset, with clearly labeled provider fallback when available.")
     symbol = st.text_input("PSX symbol", value=default_symbol)
     start_date = st.date_input("Start date", value=default_start)
     end_date = st.date_input("End date", value=default_end)
@@ -112,7 +114,6 @@ def render_historical_search(
 def render_research_ui(st: object, graph: object | None) -> dict[str, object] | None:
     """Render natural-language research through the injected LangGraph workflow."""
 
-    st.title("PakFin financial research")
     _render_memory_sidebar(st)
 
     if hasattr(st, "session_state"):
@@ -120,28 +121,35 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
         st.session_state.setdefault("chat_history", [])
         st.session_state.setdefault("last_trace", None)
 
-    langsmith_project = maybe_enable_langsmith()
-    if langsmith_project and hasattr(st, "caption"):
-        st.caption(f"LangSmith tracing enabled (project: {langsmith_project})")
-
     _render_chat_history(st)
-    question = st.text_area(
-        "Ask a financial research question",
-        height=120,
-        placeholder="For example: What was ABC's closing price on 2 January 2024?",
-    )
-    if not st.button("Research"):
+    quick_prompts = [
+        "Gold price & outlook",
+        "Analyze HBL stock",
+        "HBL performance in Jan 2024",
+    ]
+    selected_prompt = None
+    if not getattr(st, "session_state", {}).get("chat_history") and hasattr(st, "columns"):
+        for col, prompt in zip(st.columns(3), quick_prompts):
+            if col.button(prompt, key="starter_" + str(quick_prompts.index(prompt)), type="secondary"):
+                selected_prompt = {
+                    quick_prompts[0]: "What is the current gold price and should I watch it?",
+                    quick_prompts[1]: "Tell me about HBL stock",
+                    quick_prompts[2]: "How did HBL perform in January 2024? Cite sources.",
+                }[prompt]
+    question = selected_prompt
+    if question is None and hasattr(st, "chat_input"):
+        question = st.chat_input("Ask about any PSX stock, gold, or market trend...")
+    elif question is None:
+        question = st.text_area("Ask a financial research question", height=100)
+        if not st.button("Research"):
+            return None
+    if not question:
         return None
     if not isinstance(question, str) or not question.strip():
         st.warning("Enter a research question before submitting.")
         return None
     if graph is None or not callable(getattr(graph, "invoke", None)):
-        st.error(
-            "AI research could not initialize. Check that PAKFIN_CHAT_MODEL_PROVIDER, "
-            "PAKFIN_CHAT_MODEL, and PAKFIN_LLM_API_KEY are set in your local .env and "
-            "that the model integration is installed. The API key is checked when a "
-            "research request is sent."
-        )
+        st.error("Research is unavailable right now. Check PAKFIN_CHAT_MODEL_PROVIDER, PAKFIN_CHAT_MODEL, PAKFIN_LLM_API_KEY, and the model integration. The API key is checked when a research request is sent.")
         return None
 
     trace = RunTrace(question=question.strip())
@@ -173,7 +181,6 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
         st.session_state["last_trace"] = trace.to_dict()
 
     if not isinstance(result, dict) or not isinstance(result.get("answer"), dict):
-        _render_trace(st, trace)
         st.error("The research workflow returned no structured answer.")
         return None
 
@@ -182,13 +189,15 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
         display_answer = prepare_answer_for_display(answer)
         rendered = format_research_answer(display_answer)
     except Exception:
-        _render_trace(st, trace)
         st.error("The research answer could not be validated safely and was withheld.")
         return None
 
-    st.markdown(rendered)
-    _render_trace(st, trace)
-    _record_turn(st, question=question.strip(), answer=display_answer)
+    _record_turn(st, question=question.strip(), answer=display_answer, trace=trace.to_dict())
+    if hasattr(st, "chat_message"):
+        with st.chat_message("assistant"):
+            st.markdown(rendered)
+    else:
+        st.markdown(rendered)
     return display_answer.model_dump(mode="python")
 
 
@@ -284,42 +293,38 @@ def _render_memory_sidebar(st: object) -> None:
     if not hasattr(st, "sidebar"):
         return
     sidebar = st.sidebar
-    sidebar.subheader("Long-term memory")
-    watched = get_watched_symbols()
-    current = ", ".join(watched)
-    value = sidebar.text_input("Watched PSX symbols (comma-separated)", value=current)
-    cols = sidebar.columns(2) if hasattr(sidebar, "columns") else None
-    save_clicked = cols[0].button("Save symbols") if cols else sidebar.button("Save symbols")
-    clear_clicked = cols[1].button("Clear memory") if cols else sidebar.button("Clear memory")
-    if save_clicked:
-        symbols = [s for s in value.split(",") if s.strip()]
-        set_watched_symbols(symbols)
-        sidebar.success("Saved watched symbols.")
-    if clear_clicked:
-        clear_memory()
+    sidebar.subheader("PakFin")
+    if sidebar.button("New Chat", use_container_width=True):
         if hasattr(st, "session_state"):
+            st.session_state["thread_id"] = str(uuid4())
             st.session_state["chat_history"] = []
             st.session_state["last_trace"] = None
-        sidebar.success("Cleared long-term memory.")
-
-    mem = get_watched_symbols()
-    if mem:
-        sidebar.caption("Watching: " + ", ".join(mem))
-    # show recent findings
+    sidebar.caption("Your session is remembered while you chat.")
+    sidebar.markdown("**Watched Symbols**")
+    watched = get_watched_symbols()
+    add_symbol = sidebar.text_input("Add symbol", placeholder="e.g. HBL", label_visibility="collapsed")
+    if sidebar.button("Add", key="add_watched") and add_symbol.strip():
+        watched = set_watched_symbols([*watched, add_symbol.strip()])
+    if watched:
+        chosen = sidebar.selectbox("Watched symbols", watched, label_visibility="collapsed") if hasattr(sidebar, "selectbox") else watched[0]
+        if sidebar.button("Remove", key="remove_watched"):
+            watched = set_watched_symbols([s for s in watched if s != chosen])
+    for symbol in watched:
+        sidebar.caption(f"· {symbol}")
+    sidebar.markdown("**Saved Findings**")
     try:
         from pakfin.memory import load_memory
 
-        past = load_memory().get("past_findings", [])[:5]
+        past = load_memory().get("past_findings", [])
     except Exception:
         past = []
-    if past:
-        sidebar.markdown("**Past findings**")
-        for item in past:
+    clean_past = [item for item in past if isinstance(item, dict) and str(item.get("status", "")).lower() not in {"unavailable", "needs_clarification"} and not _looks_like_test_memory(item)]
+    if clean_past:
+        for item in clean_past[:5]:
             if not isinstance(item, dict):
                 continue
             q = str(item.get("question", ""))[:60]
-            status = str(item.get("status", ""))
-            sidebar.caption(f"- [{status}] {q}")
+            sidebar.caption(q)
 
 
 def _render_chat_history(st: object) -> None:
@@ -328,26 +333,45 @@ def _render_chat_history(st: object) -> None:
         history = st.session_state.get("chat_history", [])
     if not history:
         return
+    if hasattr(st, "chat_message"):
+        for turn in history[-12:]:
+            if not isinstance(turn, dict):
+                continue
+            with st.chat_message("user"):
+                st.markdown(str(turn.get("question", "")))
+            with st.chat_message("assistant"):
+                st.markdown(str(turn.get("rendered", turn.get("summary", ""))))
+                _render_saved_trace(st, turn.get("trace"))
+        return
     st.subheader("Conversation (this session)")
     for turn in history[-6:]:
         if not isinstance(turn, dict):
             continue
         st.markdown(f"**You:** {turn.get('question','')}")
-        st.caption(f"Status: {turn.get('status','')}")
-        st.markdown(str(turn.get("summary", "")))
+        st.markdown(str(turn.get("rendered", turn.get("summary", ""))))
 
 
 def _render_trace(st: object, trace: RunTrace) -> None:
     expander = getattr(st, "expander", None)
     if expander is None:
         return
-    with expander("Run Trace & Observability", expanded=False):
-        st.markdown(trace.to_markdown())
-        if hasattr(st, "json"):
-            st.json(trace.to_dict())
+    _render_saved_trace(st, trace.to_dict())
 
 
-def _record_turn(st: object, *, question: str, answer: Any) -> None:
+def _render_saved_trace(st: object, data: Any) -> None:
+    if not isinstance(data, dict):
+        return
+    expander = getattr(st, "expander", None)
+    if expander is None:
+        return
+    with expander("Sources & Trace", expanded=False):
+        sources = data.get("sources", [])
+        if sources:
+            st.markdown("**Sources**\n" + "\n".join(f"- {item}" for item in sources))
+        st.caption(f"Latency: {data.get('latency_seconds', data.get('latency', '—'))}s · Model calls: {data.get('model_calls', '—')} · Tools: {', '.join(data.get('tool_names', data.get('tools', [])) or [])}")
+
+
+def _record_turn(st: object, *, question: str, answer: Any, trace: dict[str, Any] | None = None) -> None:
     summary = getattr(answer, "summary", None) or (answer.get("summary") if isinstance(answer, dict) else "")
     status = getattr(answer, "status", None) or (answer.get("status") if isinstance(answer, dict) else "")
     # collect symbols from source refs/metadata if present
@@ -365,10 +389,45 @@ def _record_turn(st: object, *, question: str, answer: Any) -> None:
         pass
     if hasattr(st, "session_state"):
         history = st.session_state.setdefault("chat_history", [])
-        history.append({"question": question, "summary": summary, "status": str(status)})
+        try:
+            rendered = _natural_answer(answer)
+        except Exception:
+            rendered = str(summary)
+        sources = getattr(answer, "source_references", None) or (answer.get("source_references", []) if isinstance(answer, dict) else [])
+        source_names = []
+        for source in sources:
+            sid = getattr(source, "source_id", None) or (source.get("source_id") if isinstance(source, dict) else None)
+            if sid and sid not in source_names:
+                source_names.append(str(sid))
+        history.append({"question": question, "summary": summary, "status": str(status), "rendered": rendered, "trace": {**(trace or {}), "sources": source_names}})
         st.session_state["chat_history"] = history[-20:]
     try:
-        add_past_finding(question=question, summary=str(summary), status=str(status), symbols=symbols)
+        if str(status).lower() in {"complete", "partial"} and not _looks_like_test_memory({"question": question, "summary": summary, "status": status, "symbols": symbols}):
+            add_past_finding(question=question, summary=str(summary), status=str(status), symbols=symbols)
     except Exception:
         # long-term memory is best-effort; never break the UI
         pass
+
+
+def _natural_answer(answer: Any) -> str:
+    summary = getattr(answer, "summary", None) or (answer.get("summary") if isinstance(answer, dict) else "")
+    clean_summary = str(summary).strip()
+    if clean_summary.lower().startswith("takeaway:"):
+        clean_summary = clean_summary[len("takeaway:"):].strip()
+    lines = [clean_summary]
+    findings = getattr(answer, "findings", None) or (answer.get("findings", []) if isinstance(answer, dict) else [])
+    # Surface one useful live quote without dumping daily rows, rigid sections, or source IDs.
+    for finding in findings:
+        claim = getattr(finding, "claim", None) or (finding.get("claim") if isinstance(finding, dict) else "")
+        kind = getattr(getattr(finding, "kind", None), "value", None) or (finding.get("kind") if isinstance(finding, dict) else None)
+        if kind == "fact" and claim and "latest close" in str(claim).lower() and str(claim) not in lines[0]:
+            lines.append(str(claim))
+            break
+    if len(lines) == 1 and not lines[0]:
+        return "I couldn't find enough verified information to answer that yet."
+    return "\n\n".join(lines)
+
+
+def _looks_like_test_memory(item: dict[str, Any]) -> bool:
+    text = " ".join(str(item.get(key, "")) for key in ("question", "summary", "status", "symbols")).lower()
+    return any(token in text for token in ("abc", "test", "fixture", "unit-test", "unit test"))

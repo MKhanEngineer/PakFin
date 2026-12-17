@@ -12,7 +12,14 @@ from pakfin.providers.financial_data import ExternalMarketResult, ExternalMarket
 FIXTURE = Path(__file__).parents[1] / "fixtures" / "psx_prices_valid.csv"
 
 
-def build_tools(dataset, *, document_retriever, provider=None):
+def build_tools(
+    dataset,
+    *,
+    document_retriever,
+    provider=None,
+    live_market_fetcher=None,
+    signal_computer=None,
+):
     """Load the planned T032 tool builder with a clear pre-implementation failure."""
     from pakfin.tools import research_tools
 
@@ -22,6 +29,8 @@ def build_tools(dataset, *, document_retriever, provider=None):
         dataset,
         document_retriever=document_retriever,
         provider=provider,
+        live_market_fetcher=live_market_fetcher,
+        signal_computer=signal_computer,
     )
     return {tool.name: tool for tool in tools}
 
@@ -195,3 +204,83 @@ def test_provider_tool_rejects_unsupported_period_shape() -> None:
 
     with pytest.raises((ValueError, TypeError)):
         tool.invoke({"symbol": "ABC", "metrics": ["close"], "period": "forever"})
+
+
+def _live_history() -> list[dict[str, object]]:
+    closes = [3680.0 + index * 0.5 for index in range(60)]
+    return [
+        {
+            "date": f"2026-10-{day:02d}",
+            "open": close - 1.0,
+            "high": close + 2.0,
+            "low": close - 2.0,
+            "close": close,
+            "volume": 1000 + index,
+        }
+        for index, close in enumerate(closes)
+        for day in [index + 1]
+    ]
+
+
+def test_live_market_signal_tool_returns_structured_signal_from_fetcher() -> None:
+    dataset = load_historical_dataset(FIXTURE)
+    seen: list[str] = []
+
+    def fetcher(symbol: str) -> dict[str, object]:
+        seen.append(symbol)
+        return {
+            "symbol": "GOLD",
+            "ticker": "GC=F",
+            "source": "yfinance_live",
+            "currency": "USD",
+            "as_of": "2026-12-17",
+            "latest_close": 3721.0,
+            "previous_close": 3638.8,
+            "daily_change_pct": 2.259,
+            "history": _live_history(),
+            "error": None,
+        }
+
+    tool = build_tools(
+        dataset,
+        document_retriever=FakeDocumentRetriever(),
+        live_market_fetcher=fetcher,
+    )["live_market_signal"]
+    result = tool.invoke({"symbol": " gold "})
+
+    assert seen == ["gold"]
+    assert result["symbol"] == "GOLD"
+    assert result["source"] == "yfinance_live"
+    assert result["as_of"] == "2026-12-17"
+    assert result["currency"] == "USD"
+    assert result["latest_close"] is not None
+    assert result["daily_change_pct"] == pytest.approx(0.0135, abs=0.0001)
+    assert result["sma_20"] is not None
+    assert result["sma_50"] is not None
+    assert result["rsi_14"] is not None
+    assert result["support_30d"] is not None
+    assert result["resistance_30d"] is not None
+    assert result["trend"] in {"Bullish", "Bearish", "Sideways"}
+    assert result["signal"] in {"BUY BIAS", "SELL BIAS", "HOLD / NEUTRAL"}
+    assert result["reasons"]
+    assert result["disclaimer"] == (
+        "Rule-based technical indicator for educational/research use only, not financial advice."
+    )
+
+
+def test_live_market_signal_tool_returns_safe_unavailable_payload() -> None:
+    dataset = load_historical_dataset(FIXTURE)
+    tool = build_tools(
+        dataset,
+        document_retriever=FakeDocumentRetriever(),
+        live_market_fetcher=lambda symbol: {"source": "unavailable", "error": "offline"},
+    )["live_market_signal"]
+
+    result = tool.invoke({"symbol": "AAPL"})
+
+    assert result["source"] == "unavailable"
+    assert result["latest_close"] is None
+    assert result["sma_20"] is None
+    assert result["reasons"] == []
+    assert "educational/research" in result["disclaimer"]
+

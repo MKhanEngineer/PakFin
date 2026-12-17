@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import date, datetime, timezone
 import re
 from typing import Any, TypedDict
@@ -43,6 +43,7 @@ def build_research_graph(
     default_historical_period: DateRange | None = None,
     max_retries: int = 0,
     checkpointer: object | None = None,
+    known_symbols: Collection[str] | None = None,
 ):
     """Build and compile the research graph around injected boundaries.
 
@@ -51,6 +52,7 @@ def build_research_graph(
     """
 
     workflow = StateGraph(ResearchState)
+    known = {str(symbol).strip().upper() for symbol in (known_symbols or ()) if str(symbol).strip()}
 
     def _trace(state: ResearchState, step: str) -> list[str]:
         steps = list(state.get("trace_steps") or [])
@@ -71,6 +73,13 @@ def build_research_graph(
                 raise ValueError("request interpretation must be a mapping")
             interpretation = dict(interpreted)
             interpretation.setdefault("question", question.strip())
+            requirements = _source_requirements(interpretation)
+            augmented = _augment_source_requirements(question.strip(), interpretation, requirements, known)
+            interpretation["source_requirements"] = sorted(augmented)
+            if "live_market_signal" in augmented:
+                interpretation["live_market_symbol"] = _extract_live_symbol(
+                    question.strip(), interpretation
+                )
             return {
                 "question": question.strip(),
                 "interpretation": interpretation,
@@ -160,7 +169,12 @@ def build_research_graph(
         trace_steps = _trace(state, "researcher:collect")
         tool_calls = list(state.get("tool_calls") or [])
 
-        for source_kind in ("historical_market", "financial_document", "external_market"):
+        for source_kind in (
+            "historical_market",
+            "live_market_signal",
+            "financial_document",
+            "external_market",
+        ):
             if source_kind not in requirements:
                 continue
             tool_name = _TOOL_FOR_SOURCE[source_kind]
@@ -356,14 +370,40 @@ def build_research_graph(
 
 _TOOL_FOR_SOURCE = {
     "historical_market": "historical_price_lookup",
+    "live_market_signal": "live_market_signal",
     "financial_document": "financial_document_search",
     "external_market": "external_market_lookup",
 }
 _SOURCE_LABEL = {
     "historical_market": "Historical market",
+    "live_market_signal": "Live market signal",
     "financial_document": "Financial document",
     "external_market": "External market",
 }
+
+_STRONG_LIVE_PATTERNS = (
+    r"\bgold\b",
+    r"\bxau\b",
+    r"\bsupport(?:\s*/\s*resistance)?\b",
+    r"\bresistance\b",
+    r"\brsi\b",
+    r"\bmoving\s+average\b",
+    r"\bsma[-_ ]?\d*\b",
+    r"\btechnical\s+(?:signal|indicator)\b",
+    r"\b(?:buy|sell|hold)\s+signal\b",
+    r"\bbuy\s*/\s*sell\s*/\s*hold\b",
+    r"\bprice\s+levels?\b",
+    r"\blive\s+(?:price|market|signal|quote|data)\b",
+    r"\bcurrent\s+market\s+price\b",
+    r"\blatest\s+(?:close|price|quote)\b",
+    r"\bright\s+now\b",
+)
+_GENERIC_LIVE_PATTERNS = (
+    r"\bcurrent\s+(?:price|quote|market)\b",
+    r"\btoday(?:'s)?\s+price\b",
+    r"\breal[- ]time\b",
+)
+_TICKER_STOPWORDS = {"RSI", "SMA", "XAU", "USD", "PKR"}
 
 
 def _requests_personalized_advice(question: str) -> bool:
@@ -393,6 +433,64 @@ def _source_requirements(interpretation: Mapping[str, Any]) -> set[str]:
     return requirements & set(_TOOL_FOR_SOURCE)
 
 
+def _augment_source_requirements(
+    question: str,
+    interpretation: Mapping[str, Any],
+    requirements: set[str],
+    known_symbols: Collection[str],
+) -> set[str]:
+    normalized = re.sub(r"\s+", " ", question.casefold()).strip()
+    augmented = set(requirements)
+    if any(re.search(pattern, normalized) for pattern in _STRONG_LIVE_PATTERNS):
+        augmented.add("live_market_signal")
+
+    explicit_live_request = bool(requirements) or bool(interpretation.get("include_live_data"))
+    if not explicit_live_request and any(
+        re.search(pattern, normalized) for pattern in _GENERIC_LIVE_PATTERNS
+    ):
+        augmented.add("live_market_signal")
+
+    if not explicit_live_request and known_symbols:
+        candidates = _ticker_candidates(question, known_symbols)
+        if candidates:
+            augmented.add("live_market_signal")
+    return augmented
+
+
+def _ticker_candidates(question: str, known_symbols: Collection[str]) -> list[str]:
+    known = {str(symbol).strip().upper() for symbol in known_symbols}
+    candidates: list[str] = []
+    for token in re.findall(r"\b[A-Z][A-Z0-9.\-]{1,6}\b", question):
+        upper = token.upper()
+        if upper in known or upper in _TICKER_STOPWORDS:
+            continue
+        candidates.append(upper)
+    return list(dict.fromkeys(candidates))
+
+
+def _extract_live_symbol(question: str, interpretation: Mapping[str, Any]) -> str:
+    explicit = interpretation.get("live_market_symbol")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+
+    symbols = interpretation.get("symbols")
+    if isinstance(symbols, (list, tuple)):
+        for symbol in symbols:
+            if isinstance(symbol, str) and symbol.strip():
+                return symbol.strip()
+
+    normalized = question.casefold()
+    if re.search(r"\bgold\b|\bxau\b", normalized):
+        return "gold"
+    if "gc=f" in normalized:
+        return "GC=F"
+
+    candidates = _ticker_candidates(question, ())
+    if candidates:
+        return candidates[0]
+    return ""
+
+
 def _tool_payload(
     source_kind: str, question: str, interpretation: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -402,6 +500,8 @@ def _tool_payload(
     metrics = interpretation.get("metrics") or ["close"]
     if source_kind == "financial_document":
         return {"question": question, "symbols": symbols or None, "date_range": date_range}
+    if source_kind == "live_market_signal":
+        return {"symbol": _extract_live_symbol(question, interpretation)}
     if source_kind == "historical_market":
         payload: dict[str, Any] = {"symbol": symbol}
         if isinstance(date_range, Mapping):
@@ -432,6 +532,8 @@ def _normalize_tool_result(
             list(result.get("unobserved_calendar_dates", [])),
             result.get("actual_period") or result.get("returned_period"),
         )
+    if source_kind == "live_market_signal":
+        return _live_signal_result(result)
     if source_kind == "historical_market":
         findings: list[dict[str, Any]] = []
         sources: list[dict[str, Any]] = []
@@ -513,6 +615,155 @@ def _normalize_tool_result(
         }
         return [finding], [source], [], [], None
     return [], [], [], [], None
+
+
+def _live_signal_result(
+    result: Mapping[str, Any],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], Any]:
+    if result.get("source") not in ("yfinance_live", "cache_fallback"):
+        return [], [], ["Live market data was unavailable."], [], None
+    if result.get("latest_close") is None:
+        return [], [], ["Live market data did not contain a close price."], [], None
+
+    ticker = str(result.get("ticker") or result.get("symbol") or "market")
+    as_of = result.get("as_of")
+    source_id = f"live_market:{ticker}:{as_of or 'unknown'}"
+    source = {
+        "source_id": source_id,
+        "source_type": SourceType.EXTERNAL_MARKET.value,
+        "title_or_name": f"yfinance {result.get('source')} ({ticker})",
+        "source_uri_or_reference": f"yfinance:{ticker}",
+        "observation_time": as_of,
+        "publication_date": None,
+        "retrieved_at": result.get("retrieved_at")
+        or datetime.now(timezone.utc).isoformat(),
+        "page_number": None,
+        "section_path": None,
+    }
+    currency = result.get("currency") or "price"
+    period = str(as_of) if as_of is not None else None
+    findings: list[dict[str, Any]] = []
+
+    def add_finding(
+        finding_id: str,
+        claim: str,
+        value: Any,
+        unit: str | None,
+        definition: str | None,
+        kind: str = "calculation",
+    ) -> None:
+        if value is None:
+            return
+        findings.append(
+            {
+                "finding_id": f"{finding_id}:{ticker}",
+                "kind": kind,
+                "claim": claim,
+                "value": value,
+                "unit": unit,
+                "period": period,
+                "source_ids": [source_id],
+                "calculation_definition": definition,
+                "evidence_status": "verified",
+            }
+        )
+
+    add_finding(
+        "live:latest_close",
+        f"{ticker} latest close was {result.get('latest_close')}.",
+        result.get("latest_close"),
+        currency,
+        "Most recent daily closing price from the live market feed.",
+        "fact",
+    )
+    add_finding(
+        "live:previous_close",
+        f"{ticker} previous close was {result.get('previous_close')}.",
+        result.get("previous_close"),
+        currency,
+        "Prior daily closing price from the live market feed.",
+        "fact",
+    )
+    add_finding(
+        "live:daily_change",
+        f"{ticker} daily change was {result.get('daily_change_pct')}%.",
+        result.get("daily_change_pct"),
+        "%",
+        "(latest close - previous close) / previous close * 100.",
+    )
+    add_finding(
+        "live:sma20",
+        f"{ticker} SMA20 was {result.get('sma_20')}.",
+        result.get("sma_20"),
+        currency,
+        "20-session simple moving average of closing prices.",
+    )
+    add_finding(
+        "live:sma50",
+        f"{ticker} SMA50 was {result.get('sma_50')}.",
+        result.get("sma_50"),
+        currency,
+        "50-session simple moving average of closing prices.",
+    )
+    add_finding(
+        "live:rsi14",
+        f"{ticker} RSI14 was {result.get('rsi_14')}.",
+        result.get("rsi_14"),
+        "index",
+        "14-session Wilder RSI from closing prices.",
+    )
+    add_finding(
+        "live:support30",
+        f"{ticker} 30-day support was {result.get('support_30d')}.",
+        result.get("support_30d"),
+        currency,
+        "Lowest low across the most recent 30 price observations.",
+    )
+    add_finding(
+        "live:resistance30",
+        f"{ticker} 30-day resistance was {result.get('resistance_30d')}.",
+        result.get("resistance_30d"),
+        currency,
+        "Highest high across the most recent 30 price observations.",
+    )
+    if result.get("trend") and result.get("signal"):
+        findings.append(
+            {
+                "finding_id": f"live:signal:{ticker}",
+                "kind": "analysis",
+                "claim": (
+                    f"Rule-based trend is {result['trend']} and signal is "
+                    f"{result['signal']} for {ticker}."
+                ),
+                "value": None,
+                "unit": None,
+                "period": period,
+                "source_ids": [source_id],
+                "calculation_definition": None,
+                "evidence_status": "verified",
+            }
+        )
+    reasons = result.get("reasons") or []
+    if reasons:
+        findings.append(
+            {
+                "finding_id": f"live:reasons:{ticker}",
+                "kind": "analysis",
+                "claim": f"Signal reasons: {' | '.join(str(item) for item in reasons)}",
+                "value": None,
+                "unit": None,
+                "period": period,
+                "source_ids": [source_id],
+                "calculation_definition": None,
+                "evidence_status": "verified",
+            }
+        )
+
+    notes = [f"Live market source: {result.get('source')}."]
+    disclaimer = result.get("disclaimer")
+    if isinstance(disclaimer, str) and disclaimer.strip():
+        notes.append(disclaimer)
+    return findings, [source], notes, [], None
 
 
 def _document_records(records: Any):
