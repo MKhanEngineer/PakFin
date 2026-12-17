@@ -1,24 +1,28 @@
 """
-ingest.py - Step 1: Build monthly PSX stock summaries and store them in Chroma DB.
+ingest.py - Build monthly PSX stock summaries and store them in Chroma DB.
 
-Reads data/psx_5year_data.csv, summarizes each (Symbol, Month) group,
-and embeds ONLY those monthly summaries using all-MiniLM-L6-v2 into ./chroma_db.
+Reads the configured PSX CSV, summarizes each (Symbol, Month) group,
+and embeds those monthly summaries using sentence-transformers/all-MiniLM-L6-v2.
 """
 
 from pathlib import Path
+
 import pandas as pd
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_huggingface import HuggingFaceEmbeddings
 
-DATA_PATH = Path("data/psx_5year_data.csv")
-CHROMA_DIR = Path("./chroma_db")
+from pakfin.config import get_settings
+
 COLLECTION_NAME = "psx_monthly_summaries"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
-def build_monthly_documents(csv_path: Path = DATA_PATH) -> tuple[list[Document], list[str]]:
+def build_monthly_documents(csv_path: Path | None = None) -> tuple[list[Document], list[str]]:
     """Load daily PSX data and return one summary Document per (Symbol, Month)."""
+    settings = get_settings()
+    if csv_path is None:
+        csv_path = settings.psx_data_path
     df = pd.read_csv(csv_path)
     df["Date"] = pd.to_datetime(df["Date"])
     df = df.sort_values(["Symbol", "Date"]).reset_index(drop=True)
@@ -67,18 +71,23 @@ def build_monthly_documents(csv_path: Path = DATA_PATH) -> tuple[list[Document],
 
 
 def main() -> None:
-    print(f"Loading data from {DATA_PATH}...")
-    documents, ids = build_monthly_documents(DATA_PATH)
+    settings = get_settings()
+    data_path = Path(settings.psx_data_path)
+    chroma_dir = Path(settings.vector_store_dir)
+
+    print(f"Loading data from {data_path}...")
+    documents, ids = build_monthly_documents(data_path)
     print(f"Built {len(documents)} monthly summaries.")
 
     print(f"Loading embedding model {EMBEDDING_MODEL}...")
     embeddings = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
 
-    print(f"Storing embeddings in {CHROMA_DIR}...")
+    chroma_dir.mkdir(parents=True, exist_ok=True)
+    print(f"Storing embeddings in {chroma_dir}...")
     vectorstore = Chroma(
         collection_name=COLLECTION_NAME,
         embedding_function=embeddings,
-        persist_directory=str(CHROMA_DIR),
+        persist_directory=str(chroma_dir),
     )
 
     # Upsert in batches so re-running ingest.py updates instead of duplicating
@@ -89,7 +98,7 @@ def main() -> None:
             ids=ids[i : i + batch_size],
         )
 
-    print(f"Done! Stored {vectorstore._collection.count()} monthly summaries in {CHROMA_DIR}.")
+    print(f"Done! Stored {vectorstore._collection.count()} monthly summaries in {chroma_dir}.")
 
 
 if __name__ == "__main__":

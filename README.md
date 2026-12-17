@@ -4,7 +4,7 @@ PakFin is an early-stage, Pakistan-focused financial research assistant. It comb
 
 ## Project overview
 
-PakFin currently provides a Streamlit interface for historical price searches and financial research questions. Its first data source is a local PSX CSV dataset. A configured OpenAI model can interpret a research question and route it through one explicit LangGraph workflow; the workflow collects available evidence, validates its source references, and returns a structured answer.
+PakFin provides a Streamlit interface for historical price searches and financial research questions. Its local market dataset is `data/psx_5year_data.csv` (37,181 rows, 29 PSX symbols, 2021-12-09 to 2026-12-07). The app builds a real ChromaDB RAG index over monthly PSX summaries and uses a configured chat model to run a LangGraph research workflow (Planner → Researcher/Retriever → Critic/Fact-Checker → Synthesizer).
 
 The application can start without model credentials. AI research requires a configured model and API key. Historical price lookup uses the local dataset and does not require an OpenAI request.
 
@@ -27,33 +27,36 @@ PakFin aims to make the source, period, coverage, and limitations of available i
 - Read and validate the local PSX CSV, report malformed or duplicate rows, and query prices by symbol and date range.
 - Display historical observations, source coverage, and unobserved calendar dates in a separate Historical prices tab.
 - Accept natural-language research questions in a Financial research tab.
-- Use a LangGraph workflow for interpretation, source selection, tool execution, evidence validation, and answer handoff.
-- Define LangChain tools for historical prices, document search, and optional external market data behind explicit boundaries.
+- Use a LangGraph workflow with specialized agent roles (Planner/Interpreter → Researcher/Retriever → Critic/Fact-Checker → Synthesizer) and state handoffs.
+- Add a Critic/Reflection conditional loop: if evidence validation fails, the graph retries retrieval once (max 1 retry) before returning an unavailable/limited answer.
+- Use LangChain tools for historical prices, ChromaDB monthly-summary document search, and optional external market data behind explicit boundaries.
 - Validate research schemas and source IDs, reject unsupported citations, and label findings and answer limitations.
-- Display provider-supplied market values separately from local historical observations, including provider and timestamp metadata when such a provider is supplied.
-- Fail safely when model configuration or a research source is unavailable; the local historical-search interface can still start without model credentials.
+- RAG pipeline: `ingest.py` builds monthly PSX summaries from `data/psx_5year_data.csv` and stores embeddings in ChromaDB (`chroma_documents/`, collection `psx_monthly_summaries`) using `sentence-transformers/all-MiniLM-L6-v2`. `financial_document_search` uses the real `ChromaDocumentRetriever`.
+- Short-term memory: LangGraph `MemorySaver` checkpointer + session `thread_id`, and Streamlit session chat history for multi-turn context in the UI.
+- Long-term memory: lightweight JSON store (`data/long_term_memory.json`) for watched PSX symbols and past research findings; sidebar controls to view/save/clear.
+- Observability: per-query callback trace (latency, model/tool/chain calls, tool names, agent steps, token usage when reported) shown in a collapsible “Run Trace & Observability” expander. Optional LangSmith tracing is supported via env vars (no crash when missing).
+- Evaluation: `eval.py` runs real questions through the live graph + Chroma retriever and uses LLM-as-a-judge scoring (retrieval relevance, faithfulness/groundedness, answer relevance), writing `eval_results.json` and `eval_summary.md`.
 
-The application currently supplies an unavailable document retriever. Document-search integration is exercised with fakes in tests, but real document retrieval is not implemented or connected.
+The app still does not ingest full SECP/PSX PDF reports or perform OCR; the RAG corpus is monthly summaries derived from the local PSX CSV.
 
 ## How PakFin works
 
-1. The app loads local PSX history from the configured CSV path.
-2. A user can search that data by symbol and dates, or submit a natural-language question.
-3. For AI research, the configured chat model returns structured routing information. LangGraph selects the requested source tools and gathers their results.
-4. The evidence boundary checks findings against returned source references. The answer formatter renders the supported findings and states unavailable information and limitations.
+1. `ingest.py` reads `data/psx_5year_data.csv`, builds one monthly summary per (symbol, month), and stores embeddings in ChromaDB at `PAKFIN_VECTOR_STORE_DIR` (default `chroma_documents/`).
+2. The app loads local PSX history for exact price lookup.
+3. For AI research, the configured chat model returns structured routing information (Planner). LangGraph selects source tools and gathers evidence (Researcher/Retriever): historical price tool and ChromaDB `financial_document_search` (plus optional external provider boundary if configured).
+4. The Critic/Fact-Checker validates findings against source references. If validation fails, the graph retries retrieval once (max 1 retry). The Synthesizer composes an answer from validated evidence only.
+5. Streamlit displays the answer, session chat history (short-term memory), watched symbols/past findings (long-term JSON memory), and a Run Trace & Observability expander.
 
 ```text
-Streamlit interface
-  ├── Historical prices ──> Local PSX CSV ──> Structured price query
-  └── Financial research ──> OpenAI via LangChain ──> LangGraph workflow
-                                              ├── Historical price tool
-                                              ├── Document retriever boundary (unavailable in app)
-                                              └── Optional market provider boundary (no provider configured)
-                                                        ↓
-                                          Evidence checks and answer formatting
+Streamlit UI
+  ├── Historical prices -> Local PSX CSV -> structured query
+  └── Financial research -> LangGraph (MemorySaver/thread_id)
+        Planner -> Researcher/Retriever -> Critic/Validator --(retry once)--> Researcher
+                                         -> Synthesizer -> grounded answer
+        Tools: historical_price_lookup, financial_document_search (ChromaDB), external_market_lookup (optional)
+        Memory: session_state + data/long_term_memory.json
+        Observability: callback trace + optional LangSmith env vars
 ```
-
-The model is used to interpret and route requests. The current answer composer reuses validated findings; it is not a general financial-analysis engine.
 
 ## Technology stack
 
@@ -76,19 +79,22 @@ The model is used to interpret and route requests. The current answer composer r
 │   ├── data/                     # PSX CSV loading, validation, and queries
 │   ├── providers/                # External financial-data contract
 │   ├── research/                 # LangGraph workflow, model factory, evidence, answers
+│   ├── retrieval/                # ChromaDB retriever (monthly PSX summaries)
 │   ├── tools/                    # Historical, document, and provider research tools
 │   ├── ui/                       # Historical-search and research views
+│   ├── memory.py                 # Long-term JSON memory (watched symbols/findings)
+│   ├── observability.py          # Callback trace / run metrics
 │   └── schemas.py                # Validated domain and research models
-├── streamlit_app.py              # Application entry point and workflow assembly
+├── streamlit_app.py              # App entrypoint and configured graph assembly
+├── ingest.py                     # Build ChromaDB index from PSX CSV
+├── eval.py                       # Real evaluation (live graph + LLM-as-judge)
+├── eval_results.json             # Raw evaluation results
+├── eval_summary.md               # Evaluation summary table
+├── data/psx_5year_data.csv       # Local PSX dataset (not committed)
 ├── tests/                        # Unit, integration, and end-to-end tests
-├── specs/001-financial-research/ # Specification, plan, contracts, and task list
-├── .specify/                     # Spec-Kit project configuration and templates
 ├── .env.example                  # Safe local configuration template
-├── history.md                    # Development history and handover notes
 └── pyproject.toml                # Python requirements and pytest configuration
 ```
-
-Local PSX data files are expected under `data/` and are not included in Git.
 
 ## Installation instructions
 
@@ -148,35 +154,40 @@ Install the `dev` extra if pytest is not already installed, then run the full su
 .venv/bin/python -m pytest -q
 ```
 
-The last verified full test suite passed **164 tests**. These automated tests include fake model, provider, retriever, and UI boundaries where live services are not configured.
+The last verified full test suite passed **170 tests**. These automated tests use fake boundaries where live services are not needed.
 
-## Current limitations
+## Evaluation (real run)
 
-- Browser-based inspection of the running UI is pending; the last runtime preparation confirmed server startup and an HTTP response, but did not visually inspect the tabs in a browser.
-- A real OpenAI API request has not been verified. Model configuration and factory behavior have been checked without sending a request.
-- Real financial-document ingestion and retrieval are not implemented. The application uses an unavailable retriever boundary; document workflows are tested with fakes.
-- No production external financial-data provider is configured. Provider behavior is represented by a contract and tested with fakes.
-- Evidence checks validate source identity and basic provenance, but stronger semantic relevance, freshness, requested-period alignment, and document-completeness checks remain future work.
-- Company comparison, charts, and trusted calculation workflows are not implemented.
-- Performance targets, user testing, and broader specification success-rate thresholds have not been measured.
-- Local PSX coverage depends on the dataset supplied by the user; missing calendar dates are not necessarily missing trading sessions.
+Real evaluation was run with `PYTHONPATH=src .venv/bin/python eval.py` against the live LangGraph + ChromaDB retriever and scored by LLM-as-a-judge (`create_chat_model()`).
+
+Summary (from `eval_summary.md`):
+
+| # | Question | Status | Retrieval | Faithfulness | Relevance | Latency (s) | Sources |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | What was HBL's closing price trend in January 2024 based on monthly summaries? | complete | 5 | 5 | 5 | 9.632 | 23 |
+| 2 | How did ENGRO perform in March 2024? Mention opening/closing and trend. | unavailable | 1 | 5 | 2 | 2.15 | 0 |
+| 3 | Compare LUCK and DGKC performance in 2023 using available monthly evidence. | complete | 2 | 2 | 1 | 12.18 | 260 |
+| 4 | What happened to OGDC in the last quarter of 2023? | needs_clarification | 1 | 5 | 3 | 3.36 | 0 |
+| 5 | Show MEBL monthly trend around mid-2022 and cite the evidence. | needs_clarification | 1 | 4 | 2 | 2.501 | 0 |
+| 6 | What was PSO's trend in February 2022? | complete | 5 | 5 | 4 | 8.067 | 20 |
+| 7 | How did UBL perform in 2021-2022 based on available summaries? | needs_clarification | 1 | 5 | 3 | 3.402 | 0 |
+| 8 | What does the evidence say about EFERT in 2024? | needs_clarification | 1 | 3 | 4 | 3.157 | 0 |
+
+- Avg Retrieval Relevance: **2.125**
+- Avg Faithfulness/Groundedness: **4.25**
+- Avg Answer Relevance: **3.0**
+- Avg Latency: **5.556s**
+
+## Honest limitations / future work
+
+- The RAG corpus is monthly summaries derived from `data/psx_5year_data.csv` (not full SECP/PSX PDF reports, no OCR/document-ingestion pipeline).
+- Retrieval relevance is limited by monthly-summary granularity and semantic ranking; some questions need clarification or return unavailable/partial evidence.
+- External live market provider is contract-only unless configured; no live feed is wired by default.
+- Token usage depends on provider/model response metadata; the UI shows “not reported” when unavailable.
+- Future work: ingest real SECP/PSX filings (PDF+OCR), richer chunking/metadata, better query routing for comparisons, live market feeds, and stronger automated regression evals.
 
 PakFin does not provide verified investment recommendations or complete real-time market information. It does not guarantee returns or provide personalized investment instructions.
 
-## Future development plans
-
-The remaining Spec-Kit tasks describe possible next work, subject to scope and source decisions:
-
-- Build deterministic company comparison metrics and a comparison view.
-- Implement document ingestion, indexing, retrieval, and source-location display using a suitable financial-document corpus.
-- Select and integrate a production financial-data provider if one is approved and suitable.
-- Strengthen evidence relevance, freshness, period alignment, completeness, and calculation validation.
-- Complete browser-based and usability verification, protected-data integrity checks, and performance evaluation.
-
-These items are planned work and are not current application capabilities.
-
 ## Project status
 
-The historical price search and the US2 natural-language research workflow are implemented. The last verified full suite passed **164 tests**. Runtime dependencies are declared in `pyproject.toml`, and OpenAI model settings are documented for local configuration.
-
-Live model behavior, browser-based UI inspection, document retrieval, and a production financial-data provider remain unverified or unimplemented as described above. The project is under active development; see [`history.md`](history.md) for verification notes and [`tasks.md`](specs/001-financial-research/tasks.md) for the current task breakdown.
+Implemented and verified: local historical price search, real ChromaDB RAG pipeline, short-term + long-term memory, multi-agent LangGraph workflow with bounded reflection, observability trace, live evaluation, and the Streamlit UI. The last verified full suite passed **170 tests**. See [`eval_summary.md`](eval_summary.md) for live evaluation results and [`history.md`](history.md) for verification notes.

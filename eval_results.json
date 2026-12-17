@@ -1,0 +1,319 @@
+{
+  "summary": {
+    "generated_at": "2026-12-17T16:49:01.462778+00:00",
+    "question_count": 8,
+    "scored_count": 8,
+    "avg_retrieval_relevance": 2.125,
+    "avg_faithfulness": 4.25,
+    "avg_answer_relevance": 3,
+    "avg_latency_seconds": 5.556
+  },
+  "results": [
+    {
+      "id": 1,
+      "question": "What was HBL's closing price trend in January 2024 based on monthly summaries?",
+      "latency_seconds": 9.632,
+      "status": "complete",
+      "answer_summary": "The evidence contains HBL historical closing observations for January only; it does not establish a longer-term financial trend. Calendar dates without observations are not necessarily missing trading sessions.",
+      "source_count": 23,
+      "finding_count": 25,
+      "trace": {
+        "question": "What was HBL's closing price trend in January 2024 based on monthly summaries?",
+        "latency_seconds": 9.632,
+        "model_calls": 2,
+        "tool_calls": 2,
+        "chain_calls": 11,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain",
+          "tool:historical_price_lookup",
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [
+          "historical_price_lookup",
+          "historical_price_lookup"
+        ],
+        "token_usage": {
+          "input_tokens": 17268,
+          "output_tokens": 2037,
+          "total_tokens": 19305
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 5,
+        "faithfulness": 5,
+        "answer_relevance": 5,
+        "rationale": "The January HBL closing-price observations directly support the answer: the price rose early in the month, then generally fell with brief recoveries, closing below its opening observation. The trend summary is grounded in the cited data, though the rendered answer includes more daily detail than necessary."
+      },
+      "error": null
+    },
+    {
+      "id": 2,
+      "question": "How did ENGRO perform in March 2024? Mention opening/closing and trend.",
+      "latency_seconds": 2.15,
+      "status": "unavailable",
+      "answer_summary": "The requested information is unavailable from validated sources.",
+      "source_count": 0,
+      "finding_count": 0,
+      "trace": {
+        "question": "How did ENGRO perform in March 2024? Mention opening/closing and trend.",
+        "latency_seconds": 2.15,
+        "model_calls": 1,
+        "tool_calls": 2,
+        "chain_calls": 9,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain",
+          "tool:historical_price_lookup",
+          "chain"
+        ],
+        "tool_names": [
+          "historical_price_lookup",
+          "historical_price_lookup"
+        ],
+        "token_usage": {
+          "input_tokens": 1209,
+          "output_tokens": 462,
+          "total_tokens": 1671
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 1,
+        "faithfulness": 5,
+        "answer_relevance": 2,
+        "rationale": "No historical ENGRO market evidence was retrieved, so there are no relevant price records to support the requested comparison. The answer faithfully reports that limitation without inventing values, but it cannot provide the opening, closing, or trend."
+      },
+      "error": null
+    },
+    {
+      "id": 3,
+      "question": "Compare LUCK and DGKC performance in 2023 using available monthly evidence.",
+      "latency_seconds": 12.18,
+      "status": "complete",
+      "answer_summary": "The evidence records LUCK closing prices across the requested period and shows an overall upward movement alongside notable reversals. Coverage is limited to observed entries; unobserved calendar dates do not establish whether the exchange was open.",
+      "source_count": 260,
+      "finding_count": 262,
+      "trace": {
+        "question": "Compare LUCK and DGKC performance in 2023 using available monthly evidence.",
+        "latency_seconds": 12.18,
+        "model_calls": 2,
+        "tool_calls": 2,
+        "chain_calls": 11,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain",
+          "tool:historical_price_lookup",
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [
+          "historical_price_lookup",
+          "historical_price_lookup"
+        ],
+        "token_usage": {
+          "input_tokens": 176232,
+          "output_tokens": 2991,
+          "total_tokens": 179223
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 2,
+        "faithfulness": 2,
+        "answer_relevance": 1,
+        "rationale": "The evidence is relevant to LUCK’s 2023 prices, but it contains no DGKC data, so it cannot support the requested comparison. The individual LUCK price facts are tied to cited observations, but the summary’s claim of an overall upward movement is not established by the evidence shown. The answer does not directly compare the two stocks."
+      },
+      "error": null
+    },
+    {
+      "id": 4,
+      "question": "What happened to OGDC in the last quarter of 2023?",
+      "latency_seconds": 3.36,
+      "status": "needs_clarification",
+      "answer_summary": "Do you mean OGDC’s share-price performance, financial results, company developments, or a combination of these during Q4 2023?",
+      "source_count": 0,
+      "finding_count": 0,
+      "trace": {
+        "question": "What happened to OGDC in the last quarter of 2023?",
+        "latency_seconds": 3.36,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "chain_calls": 6,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [],
+        "token_usage": {
+          "input_tokens": 1197,
+          "output_tokens": 1113,
+          "total_tokens": 2310
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 1,
+        "faithfulness": 5,
+        "answer_relevance": 3,
+        "rationale": "No evidence or source references were provided, so retrieval relevance is low. The answer makes no unsupported factual claims and accurately signals that it needs clarification. It identifies plausible meanings of “what happened,” but does not answer the question directly."
+      },
+      "error": null
+    },
+    {
+      "id": 5,
+      "question": "Show MEBL monthly trend around mid-2022 and cite the evidence.",
+      "latency_seconds": 2.501,
+      "status": "needs_clarification",
+      "answer_summary": "What period do you mean by “around mid-2022” (for example, which months should be included)?",
+      "source_count": 0,
+      "finding_count": 0,
+      "trace": {
+        "question": "Show MEBL monthly trend around mid-2022 and cite the evidence.",
+        "latency_seconds": 2.501,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "chain_calls": 6,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [],
+        "token_usage": {
+          "input_tokens": 1203,
+          "output_tokens": 726,
+          "total_tokens": 1929
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 1,
+        "faithfulness": 4,
+        "answer_relevance": 2,
+        "rationale": "No evidence or source references were returned, so the answer provides no relevant monthly trend evidence to cite. It avoids making unsupported claims about MEBL and clearly states a limitation, but asking for clarification instead of addressing the reasonably interpretable request leaves the question largely unanswered."
+      },
+      "error": null
+    },
+    {
+      "id": 6,
+      "question": "What was PSO's trend in February 2022?",
+      "latency_seconds": 8.067,
+      "status": "complete",
+      "answer_summary": "The supplied evidence records PSO historical daily closing prices. Some calendar days are unobserved; that alone does not show whether the exchange was open. The evidence is limited to these observations and does not establish a broader historical pattern.",
+      "source_count": 20,
+      "finding_count": 21,
+      "trace": {
+        "question": "What was PSO's trend in February 2022?",
+        "latency_seconds": 8.067,
+        "model_calls": 2,
+        "tool_calls": 2,
+        "chain_calls": 11,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain",
+          "tool:historical_price_lookup",
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [
+          "historical_price_lookup",
+          "historical_price_lookup"
+        ],
+        "token_usage": {
+          "input_tokens": 15657,
+          "output_tokens": 2103,
+          "total_tokens": 17760
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 5,
+        "faithfulness": 5,
+        "answer_relevance": 4,
+        "rationale": "The daily PSO closing-price observations are directly relevant and support the stated pattern: prices rose to a mid-month high, then fell, followed by a partial rebound. The answer is grounded in the evidence and directly describes the trend, though it could be clearer about the overall month-end change (from about PKR 188.40 on Feb. 1 to PKR 181.27 on Feb. 28)."
+      },
+      "error": null
+    },
+    {
+      "id": 7,
+      "question": "How did UBL perform in 2021-2022 based on available summaries?",
+      "latency_seconds": 3.402,
+      "status": "needs_clarification",
+      "answer_summary": "Do you mean UBL’s financial performance, its PSX share-price performance, or both?",
+      "source_count": 0,
+      "finding_count": 0,
+      "trace": {
+        "question": "How did UBL perform in 2021-2022 based on available summaries?",
+        "latency_seconds": 3.402,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "chain_calls": 6,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [],
+        "token_usage": {
+          "input_tokens": 1206,
+          "output_tokens": 858,
+          "total_tokens": 2064
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 1,
+        "faithfulness": 5,
+        "answer_relevance": 3,
+        "rationale": "No evidence or source references were provided, so there are no retrieved items to assess for relevance. The answer makes no unsupported claims and clearly asks whether the user means financial or share-price performance. That clarification is pertinent, but it does not answer how UBL performed."
+      },
+      "error": null
+    },
+    {
+      "id": 8,
+      "question": "What does the evidence say about EFERT in 2024?",
+      "latency_seconds": 3.157,
+      "status": "needs_clarification",
+      "answer_summary": "Which aspect of EFERT in 2024 do you mean—financial results, share-price performance, or operational performance?",
+      "source_count": 0,
+      "finding_count": 0,
+      "trace": {
+        "question": "What does the evidence say about EFERT in 2024?",
+        "latency_seconds": 3.157,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "chain_calls": 6,
+        "agent_steps": [
+          "chain",
+          "llm:ChatOpenAI",
+          "chain"
+        ],
+        "tool_names": [],
+        "token_usage": {
+          "input_tokens": 1194,
+          "output_tokens": 873,
+          "total_tokens": 2067
+        },
+        "errors": []
+      },
+      "score": {
+        "retrieval_relevance": 1,
+        "faithfulness": 3,
+        "answer_relevance": 4,
+        "rationale": "No evidence items or source references were provided, so retrieval relevance is very low. The answer avoids making claims about EFERT, but the rendered statement that the summary was withheld because it contained unsupported values is not substantiated by the supplied evidence. Asking which aspect of EFERT the user means is a reasonable response to the broad question."
+      },
+      "error": null
+    }
+  ]
+}

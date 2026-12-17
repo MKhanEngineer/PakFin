@@ -320,3 +320,32 @@ For each meaningful development session, update the verified project status and 
 ## Start-of-session workflow
 
 At the start of each development session, read this file and `specs/001-financial-research/tasks.md`, then review the relevant specification and inspect only code related to the next task. Verify current implementation before editing. Preserve existing work, follow the specification, and avoid unrelated changes.
+
+---
+
+## 2026-12-17 Mid-Term Module 2 completion
+
+### Changes
+
+- Cleanup: deleted `luck.csv`, `.env.save`, `.envnano`, and the accidental empty nested `PakFin/` git-only directory.
+- Dependencies: added `langchain-chroma`, `langchain-huggingface`, `sentence-transformers`, and `langsmith` to `pyproject.toml`.
+- RAG: `ingest.py` now uses `Settings.vector_store_dir`; built real ChromaDB collection `psx_monthly_summaries` with 1,769 monthly summaries from `data/psx_5year_data.csv`.
+- RAG: added `src/pakfin/retrieval/ChromaDocumentRetriever.py` with `.search(question, symbols, date_range)` and wired it into `build_configured_research_graph()` in `streamlit_app.py` (replaced unavailable retriever).
+- Memory: compiled LangGraph with `MemorySaver` and session `thread_id`; added Streamlit session chat history and JSON long-term memory (`data/long_term_memory.json`) with sidebar controls for watched symbols and past findings.
+- Multi-agent/reflection: labeled Planner → Researcher/Retriever → Critic/Fact-Checker → Synthesizer nodes and added one retry loop when evidence validation fails (`max_retries=1`).
+- Observability: added `src/pakfin/observability.py` callback handler (latency, model/tool/chain calls, tool names, agent steps, token usage when available), UI expander, and optional LangSmith env placeholders in `.env.example`.
+- Evaluation: added `eval.py`, `eval_results.json`, and `eval_summary.md` using live graph + ChromaDB retriever and LLM-as-judge scoring.
+- Documentation: synced `README.md` with implemented/verified functionality, evaluation table, and honest limitations.
+
+### Verified results
+
+- `.venv/bin/python -m pytest -q`: **170 passed, 1 warning in 3.90s**.
+- ChromaDB ingestion: `Done! Stored 1769 monthly summaries in chroma_documents.`; collection count verified as 1,769.
+- Live document search query returned real ChromaDB chunk `psx_monthly:HBL:2024-01` with text `Stock HBL in 2024-01: Open 110.83, Close 111.18, ...`.
+- End-to-end smoke test: status `complete`, 23 source references, 24 findings, trace captured (16.07s, 2 model calls, tool `historical_price_lookup`), long-term memory saved watched symbols `['ENGRO','HBL']` and 1 past finding with status `complete`.
+- Live eval (`eval.py`): 8/8 scored. Averages: Retrieval Relevance **2.125**, Faithfulness **4.25**, Answer Relevance **3.0**, Avg Latency **5.556s**.
+- Streamlit launch verified: server started on port 8599 with local URL printed, then stopped cleanly.
+
+- Final `financial_document_search` tool verification: `chunks=1`, `first_source_id=psx_monthly:HBL:2024-01`, text `Stock HBL in 2024-01: Open 110.83, Close 111.18, ...`.
+- Final Chroma+memory+observability smoke (question: “Search financial documents for HBL monthly price summary in January 2024.”): status `complete`, source_count 24, document_sources 1, latency 26.105s, model_calls 2, tools `['historical_price_lookup', 'historical_price_lookup', 'financial_document_search', 'financial_document_search']`, long_term_findings 1.
+- Final pytest re-run after documentation: `170 passed, 1 warning in 3.99s`.

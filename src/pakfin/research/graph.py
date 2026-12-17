@@ -28,6 +28,10 @@ class ResearchState(TypedDict, total=False):
     validated: dict[str, Any]
     answer: dict[str, Any]
     error: str
+    retry_count: int
+    critique: str
+    trace_steps: list[str]
+    tool_calls: list[str]
 
 
 def build_research_graph(
@@ -37,10 +41,21 @@ def build_research_graph(
     evidence_validator: Callable[[Any], Any],
     answer_generator: Callable[[Any], Any],
     default_historical_period: DateRange | None = None,
+    max_retries: int = 0,
+    checkpointer: object | None = None,
 ):
-    """Build and compile the one US2 research graph around injected boundaries."""
+    """Build and compile the research graph around injected boundaries.
+
+    Agent roles (nodes): Planner/Interpreter -> Researcher/Retriever (collect)
+    -> Critic/Validator -> Synthesizer. Critic may loop back to retrieval once.
+    """
 
     workflow = StateGraph(ResearchState)
+
+    def _trace(state: ResearchState, step: str) -> list[str]:
+        steps = list(state.get("trace_steps") or [])
+        steps.append(step)
+        return steps
 
     def interpret_node(state: ResearchState) -> dict[str, Any]:
         question = state.get("question", "")
@@ -48,6 +63,7 @@ def build_research_graph(
             return {
                 "question": question if isinstance(question, str) else "",
                 "error": "A non-empty research question is required.",
+                "trace_steps": _trace(state, "planner:interpret"),
             }
         try:
             interpreted = interpreter(question.strip())
@@ -55,11 +71,16 @@ def build_research_graph(
                 raise ValueError("request interpretation must be a mapping")
             interpretation = dict(interpreted)
             interpretation.setdefault("question", question.strip())
-            return {"question": question.strip(), "interpretation": interpretation}
+            return {
+                "question": question.strip(),
+                "interpretation": interpretation,
+                "trace_steps": _trace(state, "planner:interpret"),
+            }
         except Exception:
             return {
                 "question": question.strip(),
                 "error": "The research request could not be interpreted safely.",
+                "trace_steps": _trace(state, "planner:interpret"),
             }
 
     def route_after_interpret(state: ResearchState) -> str:
@@ -81,6 +102,7 @@ def build_research_graph(
             "historical data or document evidence instead."
         )
         return {
+            "trace_steps": _trace(state, "policy:advice_limit"),
             "answer": _minimal_answer(
                 request_id=_request_id(state.get("interpretation", {})),
                 status=ResearchAnswerStatus.UNAVAILABLE.value,
@@ -99,6 +121,7 @@ def build_research_graph(
             prompt = "Please clarify the company, period, or information needed."
         request_id = _request_id(interpretation)
         return {
+            "trace_steps": _trace(state, "planner:clarification"),
             "answer": _minimal_answer(
                 request_id=request_id,
                 status=ResearchAnswerStatus.NEEDS_CLARIFICATION.value,
@@ -108,6 +131,7 @@ def build_research_graph(
         }
 
     def collect_node(state: ResearchState) -> dict[str, Any]:
+        """Researcher/Retriever node: collect evidence via configured tools."""
         interpretation = state["interpretation"]
         question = state["question"]
         request_id = _request_id(interpretation)
@@ -131,6 +155,10 @@ def build_research_graph(
             "unobserved_calendar_dates": [],
             "notes": [],
         }
+        if state.get("critique"):
+            limitations.append(f"Critic requested refinement: {state['critique']}")
+        trace_steps = _trace(state, "researcher:collect")
+        tool_calls = list(state.get("tool_calls") or [])
 
         for source_kind in ("historical_market", "financial_document", "external_market"):
             if source_kind not in requirements:
@@ -142,6 +170,7 @@ def build_research_graph(
                 continue
             payload = _tool_payload(source_kind, question, tool_interpretation)
             try:
+                tool_calls.append(tool_name)
                 result = research_tool.invoke(payload)
                 new_findings, new_sources, notes, gaps, returned_period = _normalize_tool_result(
                     source_kind, result
@@ -188,9 +217,12 @@ def build_research_graph(
                 limitations=limitations,
                 coverage=coverage,
             ),
+            "trace_steps": trace_steps,
+            "tool_calls": tool_calls,
         }
 
     def validate_node(state: ResearchState) -> dict[str, Any]:
+        """Critic/Fact-checker node: validate evidence grounding."""
         try:
             validated = evidence_validator(state["candidate"])
             if isinstance(validated, ResearchAnswer):
@@ -199,10 +231,15 @@ def build_research_graph(
                 validated = validated.model_dump(mode="json")
             if not isinstance(validated, Mapping):
                 raise ValueError("evidence validator returned an invalid answer")
-            return {"validated": dict(validated)}
+            return {
+                "validated": dict(validated),
+                "error": None,
+                "trace_steps": _trace(state, "critic:validate"),
+            }
         except Exception:
             return {
                 "error": "Candidate evidence could not be validated.",
+                "trace_steps": _trace(state, "critic:validate"),
                 "answer": _minimal_answer(
                     request_id=_request_id(state.get("interpretation", {})),
                     status=ResearchAnswerStatus.UNAVAILABLE.value,
@@ -212,7 +249,35 @@ def build_research_graph(
                 ),
             }
 
+    def route_after_validate(state: ResearchState) -> str:
+        if not state.get("error"):
+            return "compose"
+        retry_count = int(state.get("retry_count") or 0)
+        interpretation = state.get("interpretation", {})
+        if retry_count < max_retries and not interpretation.get("needs_clarification"):
+            return "retry_collect"
+        return "failure"
+
+    def retry_collect_node(state: ResearchState) -> dict[str, Any]:
+        retry_count = int(state.get("retry_count") or 0) + 1
+        critique = state.get("error") or "Evidence validation failed; retrieve more grounded evidence."
+        return {
+            "retry_count": retry_count,
+            "critique": critique,
+            "error": None,
+            "answer": None,
+            "findings": [],
+            "source_references": [],
+            "unavailable_items": [],
+            "limitations": [],
+            "coverage": {},
+            "candidate": None,
+            "validated": None,
+            "trace_steps": _trace(state, "critic:retry_collect"),
+        }
+
     def compose_node(state: ResearchState) -> dict[str, Any]:
+        """Synthesizer node: compose answer only from validated evidence."""
         try:
             generated = answer_generator(state["validated"])
             if isinstance(generated, ResearchAnswer):
@@ -230,9 +295,10 @@ def build_research_graph(
                 answer["status"] = state["status"]
             answer.setdefault("unavailable_items", state.get("unavailable_items", []))
             answer.setdefault("limitations", state.get("limitations", []))
-            return {"answer": answer}
+            return {"answer": answer, "trace_steps": _trace(state, "synthesizer:compose")}
         except Exception:
             return {
+                "trace_steps": _trace(state, "synthesizer:compose"),
                 "answer": _minimal_answer(
                     request_id=_request_id(state.get("interpretation", {})),
                     status=ResearchAnswerStatus.UNAVAILABLE.value,
@@ -245,6 +311,7 @@ def build_research_graph(
     def failure_node(state: ResearchState) -> dict[str, Any]:
         error = state.get("error") or "Research workflow failed safely."
         return {
+            "trace_steps": _trace(state, "failure"),
             "answer": _minimal_answer(
                 request_id=str(uuid4()),
                 status=ResearchAnswerStatus.UNAVAILABLE.value,
@@ -259,6 +326,7 @@ def build_research_graph(
     workflow.add_node("clarification", clarification_node)
     workflow.add_node("collect", collect_node)
     workflow.add_node("validate", validate_node)
+    workflow.add_node("retry_collect", retry_collect_node)
     workflow.add_node("compose", compose_node)
     workflow.add_node("failure", failure_node)
     workflow.add_edge(START, "interpret")
@@ -277,12 +345,13 @@ def build_research_graph(
     workflow.add_edge("collect", "validate")
     workflow.add_conditional_edges(
         "validate",
-        lambda state: "failure" if state.get("error") else "compose",
-        {"failure": "failure", "compose": "compose"},
+        route_after_validate,
+        {"failure": "failure", "compose": "compose", "retry_collect": "retry_collect"},
     )
+    workflow.add_edge("retry_collect", "collect")
     workflow.add_edge("compose", END)
     workflow.add_edge("failure", END)
-    return workflow.compile()
+    return workflow.compile(checkpointer=checkpointer)
 
 
 _TOOL_FOR_SOURCE = {

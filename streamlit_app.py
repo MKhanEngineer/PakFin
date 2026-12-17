@@ -12,7 +12,9 @@ from pakfin.data.csv_loader import HistoricalDataset, load_historical_dataset
 from pakfin.providers.financial_data import FinancialDataProvider
 from pakfin.research.evidence import validate_evidence
 from pakfin.research.graph import build_research_graph
+from langgraph.checkpoint.memory import MemorySaver
 from pakfin.research.model_factory import create_chat_model
+from pakfin.retrieval import ChromaDocumentRetriever
 from pakfin.schemas import DateRange, ResearchIntent
 from pakfin.tools.research_tools import build_research_tools
 from pakfin.ui.views import render_historical_search, render_research_ui
@@ -50,16 +52,13 @@ class _ResearchSynthesis(BaseModel):
     analysis: list[_ResearchAnalysisClaim]
 
 
-class _UnavailableDocumentRetriever:
-    def search(self, **_: object) -> list[object]:
-        raise RuntimeError("No document retriever is configured.")
-
-
 def build_configured_research_graph(
     dataset: HistoricalDataset,
     *,
     settings: Settings | None = None,
     provider: FinancialDataProvider | None = None,
+    document_retriever: object | None = None,
+    checkpointer: object | None = None,
 ):
     """Assemble the graph from existing tools and configuration boundaries."""
     model = create_chat_model(settings=settings)
@@ -87,9 +86,10 @@ def build_configured_research_graph(
             synthesizer=structured_synthesizer,
         )
 
+    retriever = document_retriever or ChromaDocumentRetriever(settings=settings)
     tools = build_research_tools(
         dataset,
-        document_retriever=_UnavailableDocumentRetriever(),
+        document_retriever=retriever,
         provider=provider,
     )
     tools_by_name = {tool.name: tool for tool in tools}
@@ -99,6 +99,8 @@ def build_configured_research_graph(
         evidence_validator=validate_evidence,
         answer_generator=compose_answer,
         default_historical_period=dataset.source_period,
+        max_retries=1,
+        checkpointer=checkpointer or MemorySaver(),
     )
 
 

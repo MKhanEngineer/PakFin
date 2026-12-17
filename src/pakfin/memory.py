@@ -1,0 +1,97 @@
+"""Lightweight long-term memory for PakFin (JSON-backed)."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pakfin.config import get_settings
+
+DEFAULT_MEMORY_PATH = Path("data/long_term_memory.json")
+
+
+def _memory_path(path: str | Path | None = None) -> Path:
+    if path is not None:
+        return Path(path)
+    settings = get_settings()
+    data_dir = Path(settings.data_dir)
+    return data_dir / "long_term_memory.json"
+
+
+def _empty_store() -> dict[str, Any]:
+    return {"watched_symbols": [], "past_findings": []}
+
+
+def load_memory(path: str | Path | None = None) -> dict[str, Any]:
+    p = _memory_path(path)
+    if not p.exists():
+        return _empty_store()
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        return _empty_store()
+    if not isinstance(data, dict):
+        return _empty_store()
+    data.setdefault("watched_symbols", [])
+    data.setdefault("past_findings", [])
+    if not isinstance(data["watched_symbols"], list):
+        data["watched_symbols"] = []
+    if not isinstance(data["past_findings"], list):
+        data["past_findings"] = []
+    return data
+
+
+def save_memory(data: dict[str, Any], path: str | Path | None = None) -> Path:
+    p = _memory_path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return p
+
+
+def get_watched_symbols(path: str | Path | None = None) -> list[str]:
+    mem = load_memory(path)
+    out = []
+    for s in mem.get("watched_symbols", []):
+        if isinstance(s, str) and s.strip():
+            out.append(s.strip().upper())
+    return sorted(set(out))
+
+
+def set_watched_symbols(symbols: list[str], path: str | Path | None = None) -> list[str]:
+    mem = load_memory(path)
+    cleaned = sorted({s.strip().upper() for s in symbols if isinstance(s, str) and s.strip()})
+    mem["watched_symbols"] = cleaned
+    save_memory(mem, path)
+    return cleaned
+
+
+def add_past_finding(
+    *,
+    question: str,
+    summary: str,
+    status: str,
+    symbols: list[str] | None = None,
+    path: str | Path | None = None,
+    max_items: int = 50,
+) -> dict[str, Any]:
+    mem = load_memory(path)
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "question": question,
+        "summary": summary,
+        "status": status,
+        "symbols": sorted({s.strip().upper() for s in (symbols or []) if isinstance(s, str) and s.strip()}),
+    }
+    findings = mem.get("past_findings", [])
+    findings.insert(0, entry)
+    mem["past_findings"] = findings[:max_items]
+    save_memory(mem, path)
+    return entry
+
+
+def clear_memory(path: str | Path | None = None) -> dict[str, Any]:
+    mem = _empty_store()
+    save_memory(mem, path)
+    return mem
