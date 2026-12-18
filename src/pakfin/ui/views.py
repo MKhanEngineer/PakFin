@@ -22,6 +22,7 @@ from pakfin.providers.financial_data import (
 )
 from pakfin.schemas import DateRange
 from pakfin.research.answer import format_research_answer, prepare_answer_for_display
+from pakfin.research.graph import is_conversation_question
 from pakfin.tools.external_data import fetch_external_data
 
 
@@ -483,7 +484,11 @@ def _record_turn(st: object, *, question: str, answer: Any, trace: dict[str, Any
         history.append({"turn_id": str(uuid4()), "question": question, "summary": summary, "status": str(status), "rendered": rendered, "trace": {**(trace or {}), "sources": source_names}})
         st.session_state["chat_history"] = history[-20:]
     try:
-        if str(status).lower() in {"complete", "partial"} and not _looks_like_test_memory({"question": question, "summary": summary, "status": status, "symbols": symbols}):
+        if (
+            str(status).lower() in {"complete", "partial"}
+            and not _looks_like_test_memory({"question": question, "summary": summary, "status": status, "symbols": symbols})
+            and not is_conversation_question(question)
+        ):
             add_past_finding(question=question, summary=str(summary), status=str(status), symbols=symbols)
     except Exception:
         # long-term memory is best-effort; never break the UI

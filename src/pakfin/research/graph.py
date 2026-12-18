@@ -70,6 +70,21 @@ def build_research_graph(
             }
         try:
             raw_question = question.strip()
+            conversation = conversation_intent(raw_question)
+            if conversation is not None:
+                kind, reply = conversation
+                interpretation = {
+                    "question": raw_question,
+                    "conversation_kind": kind,
+                    "conversation_reply": reply,
+                    "source_requirements": [],
+                }
+                return {
+                    "question": raw_question,
+                    "interpretation": interpretation,
+                    "last_turn": {"question": raw_question, "interpretation": interpretation},
+                    "trace_steps": _trace(state, "planner:conversation"),
+                }
             prior_turn = state.get("last_turn") if isinstance(state.get("last_turn"), Mapping) else {}
             interpret_question = raw_question
             context = _followup_context(prior_turn, state.get("answer"), raw_question)
@@ -109,6 +124,8 @@ def build_research_graph(
         if state.get("error"):
             return "failure"
         interpretation = state.get("interpretation", {})
+        if interpretation.get("conversation_reply"):
+            return "conversation"
         if interpretation.get("investment_advice_requested") or _requests_personalized_advice(
             state.get("question", "")
         ):
@@ -116,6 +133,25 @@ def build_research_graph(
         if interpretation.get("needs_clarification") or interpretation.get("clarification"):
             return "clarification"
         return "collect"
+
+    def conversation_node(state: ResearchState) -> dict[str, Any]:
+        interpretation = state.get("interpretation", {})
+        reply = interpretation.get("conversation_reply")
+        if not isinstance(reply, str) or not reply.strip():
+            reply = _OFF_TOPIC_REPLY
+        status = (
+            ResearchAnswerStatus.COMPLETE.value
+            if interpretation.get("conversation_kind") == "greeting"
+            else ResearchAnswerStatus.UNAVAILABLE.value
+        )
+        return {
+            "trace_steps": _trace(state, "conversation:reply"),
+            "answer": _minimal_answer(
+                request_id=_request_id(interpretation),
+                status=status,
+                summary=reply,
+            ),
+        }
 
     def advice_limit_node(state: ResearchState) -> dict[str, Any]:
         message = (
@@ -361,6 +397,7 @@ def build_research_graph(
         }
 
     workflow.add_node("interpret", interpret_node)
+    workflow.add_node("conversation", conversation_node)
     workflow.add_node("advice_limit", advice_limit_node)
     workflow.add_node("clarification", clarification_node)
     workflow.add_node("collect", collect_node)
@@ -373,12 +410,14 @@ def build_research_graph(
         "interpret",
         route_after_interpret,
         {
+            "conversation": "conversation",
             "advice_limit": "advice_limit",
             "clarification": "clarification",
             "collect": "collect",
             "failure": "failure",
         },
     )
+    workflow.add_edge("conversation", END)
     workflow.add_edge("advice_limit", END)
     workflow.add_edge("clarification", END)
     workflow.add_edge("collect", "validate")
@@ -429,6 +468,77 @@ _GENERIC_LIVE_PATTERNS = (
     r"\breal[- ]time\b",
 )
 _TICKER_STOPWORDS = {"RSI", "SMA", "XAU", "USD", "PKR"}
+
+
+_GREETING_REPLY = (
+    "Hi! I'm doing well, thanks for asking. I'm PakFin, your AI financial research "
+    "assistant. I can help you explore Pakistan Stock Exchange (PSX) historical data, "
+    "live gold prices, support/resistance levels, and technical signals. How can I "
+    "assist you today?"
+)
+_OFF_TOPIC_REPLY = (
+    "I'm PakFin, so I'm focused specifically on financial research: PSX stocks, live "
+    "gold prices, market trends, and technical indicators. Please ask me a financial "
+    "question and I'll be glad to help."
+)
+_GREETING_RE = re.compile(
+    r"^(?:(?:hi|hello|hey|hiya|good\s+(?:morning|afternoon|evening)"
+    r"|how\s+are\s+you(?:\s+doing)?|who\s+are\s+you|what\s+can\s+you\s+do"
+    r"|thanks(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+(?:a\s+lot|so\s+much))?)"
+    r"(?:\s+there)?[\s,]*)+$"
+)
+_OFF_TOPIC_RE = re.compile(
+    "|".join(
+        (
+            r"\brecipe\b",
+            r"\bbiryani\b",
+            r"\bcook(?:ing)?\b",
+            r"\bbake\b",
+            r"\bweather\b",
+            r"\btemperature\b",
+            r"\bcricket\b",
+            r"\bfootball\b",
+            r"\bsoccer\b",
+            r"\btennis\b",
+            r"\bmovie\b",
+            r"\bfilm\b",
+            r"\bnetflix\b",
+            r"\bjoke\b",
+            r"\bpoem\b",
+            r"\bsong\b",
+            r"\bmusic\b",
+            r"\bhomework\b",
+            r"\bpython\b",
+            r"\bjavascript\b",
+            r"\bprogramming\b",
+            r"\bdebug(?:ging)?\b",
+            r"\bwrite\s+(?:me\s+)?(?:some\s+)?(?:code|program|script)\b",
+            r"\btravel\b",
+            r"\bflight\b",
+            r"\bhotel\b",
+            r"\brestaurant\b",
+            r"\bvacation\b",
+        )
+    )
+)
+
+
+def conversation_intent(question: str) -> tuple[str, str] | None:
+    """Return a deterministic greeting/off-topic reply before financial routing."""
+    normalized = re.sub(r"\s+", " ", str(question or "").casefold()).strip()
+    normalized = normalized.strip(" .,!?:;")
+    if not normalized:
+        return None
+    if _GREETING_RE.fullmatch(normalized):
+        return "greeting", _GREETING_REPLY
+    if _OFF_TOPIC_RE.search(normalized):
+        return "off_topic", _OFF_TOPIC_REPLY
+    return None
+
+
+def is_conversation_question(question: str) -> bool:
+    """Whether a question is handled as non-financial conversation."""
+    return conversation_intent(question) is not None
 
 
 _FOLLOWUP_PATTERNS = (

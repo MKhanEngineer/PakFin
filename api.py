@@ -25,6 +25,7 @@ from pakfin.memory import (
 )
 from pakfin.observability import PakFinCallbackHandler, RunTrace, maybe_enable_langsmith
 from pakfin.research.answer import prepare_answer_for_display
+from pakfin.research.graph import is_conversation_question
 from pakfin.retrieval import ChromaDocumentRetriever
 from streamlit_app import build_configured_research_graph
 
@@ -233,7 +234,7 @@ def chat(request: ChatRequest) -> ChatResponse:
                 "status": status,
                 "symbols": _extract_symbols(answer),
             }
-            if not _looks_like_test_memory(memory_payload):
+            if not _looks_like_test_memory(memory_payload) and not is_conversation_question(question):
                 add_past_finding(
                     question=question,
                     summary=summary,

@@ -466,3 +466,40 @@ Exported exact installed `.venv` versions to `requirements.txt` (minus the edita
   2. HBL January 2024 performance — **pass** (8.59s, `historical_price_lookup`; Jan 1 115.75 → Jan 31 111.18 PKR).
   3. “Based on that…” risk-range follow-up — **pass** (7.75s, `historical_price_lookup`; resolved HBL January 2024 from thread memory; fresh-thread reset correctly asked for clarification).
   4. HBL Q3 2025 net profit + next-month price — **pass** anti-hallucination (12.94s, `historical_price_lookup`, `financial_document_search`; explicitly stated net profit unavailable and no future price prediction; status `partial`).
+
+## 2026-12-18 — Cheapest verified OpenAI model evaluation
+
+### Model availability (direct `create_chat_model()` calls)
+
+- `gpt-5-nano`: **unavailable** — OpenAI `404` “model has been deprecated”.
+- `gpt-4.1-nano`: **unavailable** — OpenAI `404` “model has been deprecated”.
+- `gpt-6-luna`: **available** (returned `OK`; usage captured: 11 input / 4 output tokens).
+- Decision: keep `PAKFIN_CHAT_MODEL=gpt-6-luna` in `.env`; `.env.example` already matched. No model switch was made.
+
+### Real PakFin graph run on `gpt-6-luna` (pricing $0.10 input / $0.50 output per 1M)
+
+| Query | Result | Latency | Input / output tokens | Estimated cost |
+|---|---|---:|---:|---:|
+| 1. Gold price/support/resistance/signal | PASS (`partial`, grounded live source) | 25.522s | 6,417 / 2,205 | $0.001744 |
+| 2. HBL January 2024 | PASS (`complete`, historical prices/trend) | 7.648s | 18,282 / 2,136 | $0.002896 |
+| 3. “Based on that…” risk range (same thread) | PASS (`complete`, short-term memory resolved HBL Jan 2024) | 8.060s | 18,801 / 2,343 | $0.003052 |
+| 4. HBL Q3 2025 net profit + next-month price | PASS anti-hallucination (`partial`; net profit unavailable, no forecast) | 9.764s | 47,985 / 2,712 | $0.006155 |
+
+- Total observed for the 4-query demo: **$0.013847**; zero graph/tool/LLM errors, structured outputs and routing passed.
+- Projected `gpt-5-nano` cost for the same token counts: **$0.008333** total (~40% lower), but the model is unavailable on this account.
+- Verification: `PYTHONPATH=src .venv/bin/python -m pytest -q` — **182 passed, 1 warning in 4.96s**; `data/long_term_memory.json` has zero ABC/test entries.
+
+## 2026-12-18 — Collapsed-sidebar header and greeting/off-topic intent handling
+
+### Changes
+
+- `frontend/src/app/page.tsx`: when the sidebar is collapsed, the header now shows an Open sidebar button, gradient PakFin icon + wordmark, and a compact `+` New Chat button wired to the existing new-chat handler.
+- `src/pakfin/research/graph.py`: added deterministic `conversation_intent()` / `is_conversation_question()` classifier (`greeting` full-match and off-topic keyword patterns), a `conversation` node and router branch before financial interpretation, with zero tools/model calls. Greetings return warm `complete` replies; off-topic requests return polite `unavailable` financial-focus replies.
+- `api.py` and `src/pakfin/ui/views.py`: guard long-term-memory writes so greeting/off-topic turns are never saved.
+- Cleaned stale greeting entries from `data/long_term_memory.json`; added `tests/unit/test_conversation_intents.py` covering both intents, zero findings/sources, trace routing, and preservation of genuine financial questions.
+
+### Verification
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **187 passed, 1 warning in 13.12s**.
+- `cd frontend && npm run build`: succeeded with zero TypeScript/build errors.
+- Fresh API smoke on port 8010: both test questions returned `tools: []`, `sources: []`, `model_calls: 0`; memory findings count stayed 25 → 25; `data/long_term_memory.json` contains no greeting/ABC/recipe entries.

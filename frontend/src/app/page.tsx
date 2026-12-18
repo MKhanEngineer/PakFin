@@ -470,17 +470,37 @@ export default function Home() {
       {/* Main */}
       <main className="relative flex min-w-0 flex-1 flex-col">
         <header className="flex items-center gap-3 px-4 py-3 md:px-6">
-          {!sidebarOpen && (
-            <button
-              type="button"
-              onClick={() => setSidebarOpen(true)}
-              aria-label="Open sidebar"
-              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-            >
-              <PanelLeftOpen className="h-4 w-4" />
-            </button>
+          {!sidebarOpen ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(true)}
+                aria-label="Open sidebar"
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+              <div className="flex items-center gap-2">
+                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-blue-600 to-violet-600 text-white shadow-sm">
+                  <Sparkles className="h-4 w-4" />
+                </span>
+                <span className="bg-gradient-to-r from-blue-600 to-violet-600 bg-clip-text text-lg font-bold tracking-tight text-transparent">
+                  PakFin
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={startNewChat}
+                aria-label="New Chat"
+                title="New Chat"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 shadow-sm transition-colors hover:border-blue-300 hover:text-blue-600"
+              >
+                <Plus className="h-4 w-4" />
+              </button>
+            </>
+          ) : (
+            <span className="text-sm font-medium text-slate-500 md:hidden">PakFin</span>
           )}
-          <span className="text-sm font-medium text-slate-500 md:hidden">PakFin</span>
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 pb-44 pt-2 md:px-8">
