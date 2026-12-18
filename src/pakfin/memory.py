@@ -95,6 +95,26 @@ def add_past_finding(
     return entry
 
 
+def record_feedback(
+    *, question: str, feedback: str, turn_id: str, path: str | Path | None = None
+) -> dict[str, Any]:
+    """Persist the latest like/dislike rating for one assistant response."""
+    mem = load_memory(path)
+    items = mem.get("feedback", [])
+    if not isinstance(items, list):
+        items = []
+    items = [item for item in items if not isinstance(item, dict) or item.get("turn_id") != turn_id]
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "turn_id": turn_id,
+        "question": question,
+        "feedback": feedback,
+    }
+    mem["feedback"] = [entry, *items][:100]
+    save_memory(mem, path)
+    return entry
+
+
 def clear_memory(path: str | Path | None = None) -> dict[str, Any]:
     mem = _empty_store()
     save_memory(mem, path)

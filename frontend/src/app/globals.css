@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0f172a;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+.pakfin-markdown p {
+  margin: 0 0 0.6rem;
+}
+
+.pakfin-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.pakfin-markdown ul,
+.pakfin-markdown ol {
+  margin: 0.35rem 0 0.6rem;
+  padding-left: 1.2rem;
+}
+
+.pakfin-markdown ul {
+  list-style: disc;
+}
+
+.pakfin-markdown ol {
+  list-style: decimal;
+}
+
+.pakfin-markdown li {
+  margin: 0.15rem 0;
+}
+
+.pakfin-markdown strong {
+  font-weight: 650;
+  color: #0f172a;
+}
+
+.pakfin-markdown code {
+  border-radius: 0.35rem;
+  background: #f1f5f9;
+  padding: 0.1rem 0.3rem;
+  font-size: 0.85em;
+}
+
+.pakfin-markdown pre {
+  margin: 0.5rem 0;
+  overflow-x: auto;
+  border-radius: 0.6rem;
+  background: #0f172a;
+  padding: 0.75rem;
+  color: #e2e8f0;
+}
+
+.pakfin-markdown pre code {
+  background: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.pakfin-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 0.85em;
+}
+
+.pakfin-markdown th,
+.pakfin-markdown td {
+  border: 1px solid #e2e8f0;
+  padding: 0.3rem 0.5rem;
+  text-align: left;
+}
+
+.pakfin-markdown a {
+  color: #2563eb;
+  text-decoration: underline;
+}
+
+@keyframes pakfin-pulse-bar {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.pakfin-step-active {
+  animation: pakfin-pulse-bar 1.2s ease-in-out infinite;
+}

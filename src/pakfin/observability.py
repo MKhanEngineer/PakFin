@@ -107,9 +107,17 @@ class RunTrace:
 class PakFinCallbackHandler(BaseCallbackHandler):
     """Collect per-run latency, tool calls, and token usage when available."""
 
-    def __init__(self, trace: RunTrace) -> None:
+    def __init__(self, trace: RunTrace, progress_callback: Any | None = None) -> None:
         super().__init__()
         self.trace = trace
+        self.progress_callback = progress_callback
+
+    def _progress(self, label: str) -> None:
+        if callable(self.progress_callback):
+            try:
+                self.progress_callback(label)
+            except Exception:
+                pass
 
     def on_chain_start(self, serialized: dict[str, Any] | None, inputs: dict[str, Any], **kwargs: Any) -> None:
         self.trace.chain_calls += 1
@@ -120,6 +128,14 @@ class PakFinCallbackHandler(BaseCallbackHandler):
         self.trace.tool_calls += 1
         self.trace.tool_names.append(name)
         self.trace.mark_step(f"tool:{name}")
+        if name == "live_market_signal":
+            self._progress("Fetching live market data (yfinance)…")
+        elif name == "financial_document_search":
+            self._progress("Searching PSX historical data & ChromaDB…")
+        elif name == "historical_price_lookup":
+            self._progress("Searching PSX historical data & ChromaDB…")
+        elif name == "external_market_lookup":
+            self._progress("Checking the external market source…")
 
     def on_llm_start(self, serialized: dict[str, Any] | None, prompts: list[str], **kwargs: Any) -> None:
         self.trace.model_calls += 1

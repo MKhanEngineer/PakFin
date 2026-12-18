@@ -6,8 +6,9 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+import streamlit as st
 
-from pakfin.config import Settings
+from pakfin.config import Settings, get_settings
 from pakfin.data.csv_loader import HistoricalDataset, load_historical_dataset
 from pakfin.providers.financial_data import FinancialDataProvider
 from pakfin.research.evidence import validate_evidence
@@ -112,6 +113,25 @@ def build_configured_research_graph(
         max_retries=1,
         checkpointer=checkpointer or MemorySaver(),
     )
+
+
+@st.cache_resource(show_spinner="Loading PSX history…")
+def _load_dataset_cached(path: str) -> HistoricalDataset:
+    """Load and validate the read-only CSV once per server process."""
+    return load_historical_dataset(path)
+
+
+@st.cache_resource(show_spinner="Preparing research tools…")
+def _get_retriever_cached(vector_store_dir: str) -> ChromaDocumentRetriever:
+    """Reuse one retriever, embedding model, and Chroma client per process."""
+    return ChromaDocumentRetriever(settings=get_settings())
+
+
+@st.cache_resource(show_spinner="Connecting research workflow…")
+def _get_research_graph_cached(data_path: str, vector_store_dir: str):
+    dataset = _load_dataset_cached(data_path)
+    retriever = _get_retriever_cached(vector_store_dir)
+    return build_configured_research_graph(dataset, document_retriever=retriever)
 
 
 def _compose_answer_from_validated_evidence(
@@ -233,17 +253,52 @@ def main(
 ) -> None:
     import streamlit as st
 
-    dataset = load_historical_dataset()
+    settings = get_settings()
+    dataset = _load_dataset_cached(str(settings.psx_data_path))
     if research_graph is None:
         try:
-            research_graph = build_configured_research_graph(dataset, provider=provider)
+            if provider is None:
+                research_graph = _get_research_graph_cached(
+                    str(settings.psx_data_path), str(settings.vector_store_dir)
+                )
+            else:
+                research_graph = build_configured_research_graph(dataset, provider=provider)
         except Exception:
             # Missing model configuration/provider integration should not block
             # the local historical search view.
             research_graph = None
 
     st.set_page_config(page_title="PakFin", page_icon="📊", layout="wide")
-    st.markdown("<div style='text-align:center;padding:1.4rem 0 .35rem'><h1 style='margin:0'>PakFin</h1><div style='color:#8b8b8b;font-size:.95rem'>Knowledge-grounded PSX &amp; gold research</div></div>", unsafe_allow_html=True)
+    st.markdown("""
+    <style>
+    .stApp { background: #F8FAFC; color: #0F172A; }
+    [data-testid="stSidebar"] { background: #F1F5F9; border-right: 1px solid #E2E8F0; }
+    .pakfin-greeting { text-align:center; padding:1.2rem 0 .6rem; }
+    .pakfin-wordmark { font-size:2.45rem; line-height:1.1; font-weight:750; letter-spacing:-.06em;
+      background:linear-gradient(105deg,#2563EB 8%,#7C3AED 54%,#0EA5E9 95%); color:transparent;
+      background-clip:text; -webkit-background-clip:text; }
+    .pakfin-hello { color:#0F172A; font-weight:550; font-size:1.3rem; margin-top:1.1rem; }
+    .pakfin-tagline { color:#475569; font-size:.9rem; margin-top:.28rem; }
+    [data-testid="stChatMessage"] { max-width:780px; margin-left:auto; margin-right:auto; border:0; }
+    [data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) { justify-content:flex-end; }
+    [data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-user"]) [data-testid="stChatMessageContent"] { background:#EFF6FF; border:1px solid #DBEAFE; border-radius:22px; padding:.7rem 1rem; max-width:88%; }
+    [data-testid="stChatMessage"]:has([data-testid="chatAvatarIcon-assistant"]) [data-testid="stChatMessageContent"] { background:#FFFFFF; border:1px solid #E2E8F0; border-radius:20px; padding:.8rem 1.05rem; max-width:100%; box-shadow:0 2px 8px rgba(15,23,42,.025); }
+    [data-testid="stChatMessage"] [data-testid="chatAvatarIcon-user"], [data-testid="stChatMessage"] [data-testid="chatAvatarIcon-assistant"] { border-radius:50%; background:#E0E7FF; }
+    [data-testid="stChatInput"] { max-width:780px; margin:0 auto; }
+    .stMainBlockContainer [data-testid="stHorizontalBlock"] { max-width:780px; margin-left:auto; margin-right:auto; }
+    [data-testid="stChatInput"] textarea { border:1px solid #BFDBFE; border-radius:24px; background:#FFFFFF;
+      box-shadow:0 6px 24px rgba(37,99,235,.08); padding:.85rem 1rem; }
+    [data-testid="stChatInput"] textarea:focus { border-color:#2563EB; box-shadow:0 0 0 2px rgba(37,99,235,.12); }
+    div.stButton > button { border-radius:999px; border:1px solid #E2E8F0; color:#334155; background:#FFFFFF; transition:all .18s ease; }
+    div.stButton > button:hover { border-color:#7C3AED; color:#2563EB; background:linear-gradient(white,white) padding-box,linear-gradient(110deg,#2563EB,#7C3AED,#0EA5E9) border-box; }
+    [data-testid="stStatusWidget"] { max-width:780px; margin:0 auto .8rem; border:1px solid #E2E8F0; border-radius:14px; }
+    .pakfin-copy { border:0; border-radius:8px; background:transparent; color:#64748B; cursor:pointer; font-size:1rem; padding:.35rem .5rem; }
+    .pakfin-copy:hover { color:#2563EB; background:#EFF6FF; }
+    [data-testid="stChatMessage"] + div [data-testid="stHorizontalBlock"] { max-width:780px; margin:-.35rem auto .5rem; gap:.2rem; }
+    h1,h2,h3,p { color:#0F172A; }
+    </style>
+    <div class='pakfin-greeting'><div class='pakfin-wordmark'>PakFin</div><div class='pakfin-hello'>Hello — what are we researching today?</div><div class='pakfin-tagline'>Knowledge-grounded research for PSX, gold, and markets</div></div>
+    """, unsafe_allow_html=True)
     research_tab, historical_tab = st.tabs(["Chat", "Historical Price Explorer"])
     with research_tab:
         render_research_ui(st, research_graph)

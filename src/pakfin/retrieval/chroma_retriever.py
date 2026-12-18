@@ -43,6 +43,17 @@ class ChromaDocumentRetriever:
             )
         return self._vectorstore
 
+    def count(self) -> int:
+        """Return the number of indexed chunks in the Chroma collection."""
+        try:
+            store = self._get_vectorstore()
+            collection = getattr(store, "_collection", None)
+            if collection is None:
+                return 0
+            return int(collection.count())
+        except Exception:
+            return 0
+
     def search(
         self,
         *,

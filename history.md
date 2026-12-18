@@ -407,3 +407,42 @@ At the start of each development session, read this file and `specs/001-financia
 - Tests: `PYTHONPATH=src .venv/bin/python -m pytest -q` — **182 passed, 1 warning in 3.12s** (existing ChromaDB coroutine deprecation warning). The real long-term memory remained clean after the suite.
 - Live query: “What is the current gold price and should I watch it?” — OpenAI synthesis used live yfinance data. UI reply: “GC=F’s rule-based reading is Sideways with a HOLD / NEUTRAL signal; evidence is limited to the live yfinance feed, with no validated external result, and is for educational/research use only—not financial advice.\n\nGC=F latest close was 3732.8999.” Signal inputs included close 3732.8999 USD (2026-12-17), support 3425.2, resistance 4157.7002, RSI14 46.8018. Trace: 11.903s, 2 model calls, `live_market_signal` and `external_market_lookup`.
 - Live query: “Tell me about HBL stock” — OpenAI synthesis used historical lookup and Chroma monthly summaries. UI reply: “HBL’s supplied monthly snapshots are mixed, with gains in some months offset by declines in others; daily price data runs through 2026-12-07. The evidence contains no company fundamentals, news, or forecasts.” Trace: 26.451s, 2 model calls, `historical_price_lookup` and `financial_document_search`.
+
+## 2026-12-18 — Gemini-inspired theme, resource caching, and real progress updates
+
+- Added the bright light theme and custom centered gradient PakFin greeting, blue/violet starter chips, soft user bubbles, rounded chat input, and light sidebar styles. Kept Chat as the default tab and Historical Price Explorer as the quiet secondary tab.
+- Added process-level Streamlit resource caches for the validated PSX dataset, Chroma retriever/embedding model, and configured LangGraph/OpenAI workflow. Each session still uses its own UUID `thread_id` with the shared `MemorySaver` checkpointer.
+- Added real graph `stream_mode="updates"` node progress and callback-driven model/tool updates in `st.status`; the widget completes with measured latency and collapses above the assistant response. No timers or simulated steps.
+- Verification: `PYTHONPATH=src .venv/bin/python -m pytest -q` — **182 passed, 1 warning** (existing ChromaDB coroutine deprecation). AppTest initial load — **0 exceptions**, Chat and Historical Price Explorer both present. Real cached workflow run reused the same dataset, retriever, and graph instances. Cold RAG query “What does the HBL monthly summary say for January 2024?” called `financial_document_search` twice; OpenAI summary: “HBL’s monthly trend was up in January 2024, with a +0.32% change; evidence is limited to this month’s summary.” (16.6s, 2 model calls). Follow-up “What is the current gold price and support/resistance?” called `live_market_signal` and `external_market_lookup`, and progress included the live yfinance step (10.2s, 2 model calls). Long-term memory remained free of ABC/test entries.
+
+## 2026-12-18 — ai-actions chat controls
+
+- Added right-aligned blue user bubbles and white assistant cards with circular avatars, plus a compact action row beneath every assistant response: Retry reuses its prompt/thread, Like and Dislike update session state and persist to long-term feedback, and Copy uses the browser clipboard.
+- Kept the cached dataset, Chroma retriever/embedding model, and workflow; retained callback/node-driven `st.status` progress and collapsed Sources & Trace beneath message actions.
+- Verification: full pytest — **182 passed, 1 warning** (existing ChromaDB deprecation); AppTest initial render — **0 exceptions**, Chat and Historical Price Explorer tabs present. AppTest with a saved message — **0 exceptions**, Retry/Like/Dislike controls rendered. `data/long_term_memory.json` remained free of ABC entries.
+
+## 2026-12-18 — Option 2: FastAPI backend + Next.js/Tailwind/shadcn-style `ai-actions` frontend
+
+### Created / modified files
+
+- Created `api.py`: FastAPI app with CORS for `http://localhost:3000`, one-time startup loading of the PSX dataset, ChromaDB retriever/embedding model, shared `MemorySaver` checkpointer, and configured LangGraph workflow. Endpoints: `GET /api/health`, `POST /api/chat` (thread-scoped short-term memory, observability callback, grounded Markdown answer, saves valid findings to long-term memory), `GET /api/memory`, `POST /api/memory/symbols`, `DELETE /api/memory/symbols/{symbol}`, `POST /api/memory/feedback`.
+- Modified `pyproject.toml`: added `fastapi` and `uvicorn[standard]` dependencies (installed into `.venv`).
+- Modified `src/pakfin/retrieval/chroma_retriever.py`: added `count()` for health reporting.
+- Created Next.js App Router + TypeScript + Tailwind project in `frontend/` with `lucide-react`, `clsx`, `tailwind-merge`, `react-markdown`, `remark-gfm`.
+- Created `frontend/src/components/ui/actions.tsx`, `conversation.tsx`, `message.tsx`, `ai-actions.tsx`, and `frontend/src/lib/utils.ts`.
+- Replaced `frontend/src/app/page.tsx`, `layout.tsx`, `globals.css` with the Gemini-inspired light chat UI: greeting, starter chips, thread-scoped chat, progress card, Markdown assistant messages, working Retry/Like/Dislike/Copy/Share, collapsible Sources & Trace, and compact sidebar with New Chat, Watched Symbols, and Saved Findings.
+- Left `streamlit_app.py`, `src/pakfin/`, `data/psx_5year_data.csv`, and `.env` intact.
+
+### Verified results
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **182 passed, 1 warning** (existing ChromaDB deprecation); `data/long_term_memory.json` contains no ABC/test entries.
+- `cd frontend && npm run build`: succeeded with zero TypeScript/build errors.
+- Live API smoke: `GET /api/health` returned `{"status":"ok","symbols_count":29,"vector_count":1769}`; `POST /api/chat` for "What is the current gold price and signal?" returned status `partial`, sources `["live_market:GC=F:2026-12-18"]`, tools `live_market_signal` and `external_market_lookup`, 2 model calls, ~15.95s latency. Server shut down cleanly.
+
+### Launch commands (two terminals)
+
+- Terminal 1 (API): `PYTHONPATH=src .venv/bin/python -m uvicorn api:app --host 0.0.0.0 --port 8000`
+- Terminal 2 (Frontend): `cd frontend && npm run dev` (open `http://localhost:3000`)
+
+## 2026-12-18 — requirements.txt snapshot
+Exported exact installed `.venv` versions to `requirements.txt` (minus the editable self-reference); no environment or source changes.

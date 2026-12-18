@@ -1,0 +1,267 @@
+"""FastAPI backend exposing the PakFin research graph and memory endpoints."""
+
+from __future__ import annotations
+
+import logging
+import time
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from langgraph.checkpoint.memory import MemorySaver
+from pydantic import BaseModel, Field
+
+from pakfin.config import get_settings
+from pakfin.data.csv_loader import HistoricalDataset, load_historical_dataset
+from pakfin.memory import (
+    add_past_finding,
+    get_watched_symbols,
+    load_memory,
+    record_feedback,
+    set_watched_symbols,
+)
+from pakfin.observability import PakFinCallbackHandler, RunTrace, maybe_enable_langsmith
+from pakfin.research.answer import prepare_answer_for_display
+from pakfin.retrieval import ChromaDocumentRetriever
+from streamlit_app import build_configured_research_graph
+
+logger = logging.getLogger("pakfin.api")
+
+
+@dataclass
+class AppResources:
+    dataset: HistoricalDataset
+    retriever: ChromaDocumentRetriever
+    graph: Any
+    checkpointer: MemorySaver
+
+
+_resources: AppResources | None = None
+
+
+def _load_resources() -> AppResources:
+    settings = get_settings()
+    maybe_enable_langsmith()
+    dataset = load_historical_dataset(str(settings.psx_data_path))
+    retriever = ChromaDocumentRetriever(settings=settings)
+    checkpointer = MemorySaver()
+    graph = build_configured_research_graph(
+        dataset,
+        settings=settings,
+        document_retriever=retriever,
+        checkpointer=checkpointer,
+    )
+    # Warm the Chroma collection so the first query does not pay model load cost.
+    retriever.count()
+    return AppResources(
+        dataset=dataset,
+        retriever=retriever,
+        graph=graph,
+        checkpointer=checkpointer,
+    )
+
+
+def _get_resources() -> AppResources:
+    global _resources
+    if _resources is None:
+        _resources = _load_resources()
+    return _resources
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        _get_resources()
+    except Exception:
+        logger.exception("Failed to preload PakFin resources")
+    yield
+
+
+app = FastAPI(title="PakFin API", version="0.1.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1)
+    thread_id: str = Field(default="default", min_length=1)
+
+
+class ChatResponse(BaseModel):
+    answer: str
+    status: str
+    sources: list[str]
+    tool_names: list[str]
+    model_calls: int
+    latency_s: float
+
+
+class SymbolRequest(BaseModel):
+    symbol: str = Field(min_length=1)
+
+
+class FeedbackRequest(BaseModel):
+    message_id: str = Field(min_length=1)
+    question: str = ""
+    rating: Literal["like", "dislike"]
+
+
+def _answer_fields(answer: Any) -> dict[str, Any]:
+    if hasattr(answer, "model_dump"):
+        return answer.model_dump(mode="json")
+    if isinstance(answer, dict):
+        return answer
+    return {}
+
+
+def _render_answer(answer: Any) -> str:
+    from pakfin.ui.views import _natural_answer
+
+    try:
+        return _natural_answer(prepare_answer_for_display(answer))
+    except Exception:
+        data = _answer_fields(answer)
+        return str(data.get("summary") or "I couldn't find enough verified information to answer that yet.")
+
+
+def _extract_sources(answer: Any) -> list[str]:
+    data = _answer_fields(answer)
+    refs = data.get("source_references") or []
+    sources: list[str] = []
+    for ref in refs:
+        source_id = ref.get("source_id") if isinstance(ref, dict) else getattr(ref, "source_id", None)
+        if isinstance(source_id, str) and source_id and source_id not in sources:
+            sources.append(source_id)
+    return sources
+
+
+def _extract_symbols(answer: Any) -> list[str]:
+    symbols: list[str] = []
+    for source_id in _extract_sources(answer):
+        parts = source_id.split(":")
+        if len(parts) >= 3 and parts[0].startswith("psx_monthly"):
+            symbol = parts[1].strip().upper()
+            if symbol and symbol not in symbols:
+                symbols.append(symbol)
+    return symbols
+
+
+def _looks_like_test_memory(payload: dict[str, Any]) -> bool:
+    text = " ".join(str(payload.get(key, "")) for key in ("question", "summary", "status", "symbols")).lower()
+    return any(token in text for token in ("abc", "test", "fixture", "unit-test", "unit test"))
+
+
+@app.get("/api/health")
+def health() -> dict[str, Any]:
+    resources = _get_resources()
+    return {
+        "status": "ok",
+        "symbols_count": len(resources.dataset.symbols),
+        "vector_count": resources.retriever.count(),
+    }
+
+
+@app.post("/api/chat", response_model=ChatResponse)
+def chat(request: ChatRequest) -> ChatResponse:
+    resources = _get_resources()
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=422, detail="question must not be empty")
+
+    trace = RunTrace(question=question)
+    callbacks = [PakFinCallbackHandler(trace)]
+    config = {"configurable": {"thread_id": request.thread_id}, "callbacks": callbacks}
+    try:
+        result = resources.graph.invoke({"question": question}, config=config)
+    except Exception:
+        trace.finish()
+        logger.exception("Research graph invocation failed")
+        raise HTTPException(status_code=500, detail="The research workflow is unavailable.")
+    trace.finish()
+
+    answer = result.get("answer") if isinstance(result, dict) else None
+    if answer is None:
+        raise HTTPException(status_code=500, detail="The research workflow returned no structured answer.")
+
+    answer_data = _answer_fields(answer)
+    status_value = answer_data.get("status")
+    if hasattr(status_value, "value"):
+        status_value = status_value.value
+    status = str(status_value or "unknown")
+    summary = str(answer_data.get("summary") or "")
+    sources = _extract_sources(answer)
+    rendered = _render_answer(answer)
+
+    try:
+        if status.lower() in {"complete", "partial"}:
+            memory_payload = {
+                "question": question,
+                "summary": summary,
+                "status": status,
+                "symbols": _extract_symbols(answer),
+            }
+            if not _looks_like_test_memory(memory_payload):
+                add_past_finding(
+                    question=question,
+                    summary=summary,
+                    status=status,
+                    symbols=memory_payload["symbols"],
+                )
+    except Exception:
+        logger.exception("Failed to persist long-term memory finding")
+
+    trace_dict = trace.to_dict()
+    return ChatResponse(
+        answer=rendered,
+        status=status,
+        sources=sources,
+        tool_names=list(trace_dict.get("tool_names") or []),
+        model_calls=int(trace_dict.get("model_calls") or 0),
+        latency_s=round(float(trace_dict.get("latency_seconds") or 0.0), 3),
+    )
+
+
+@app.get("/api/memory")
+def memory() -> dict[str, Any]:
+    data = load_memory()
+    findings = data.get("past_findings", [])
+    return {
+        "watched_symbols": get_watched_symbols(),
+        "past_findings": findings[:10] if isinstance(findings, list) else [],
+    }
+
+
+@app.post("/api/memory/symbols")
+def add_symbol(request: SymbolRequest) -> dict[str, Any]:
+    symbol = request.symbol.strip().upper()
+    if not symbol:
+        raise HTTPException(status_code=422, detail="symbol must not be empty")
+    watched = get_watched_symbols()
+    if symbol not in watched:
+        watched = set_watched_symbols([*watched, symbol])
+    return {"watched_symbols": watched}
+
+
+@app.delete("/api/memory/symbols/{symbol}")
+def remove_symbol(symbol: str) -> dict[str, Any]:
+    target = symbol.strip().upper()
+    watched = [item for item in get_watched_symbols() if item != target]
+    return {"watched_symbols": set_watched_symbols(watched)}
+
+
+@app.post("/api/memory/feedback")
+def feedback(request: FeedbackRequest) -> dict[str, Any]:
+    entry = record_feedback(
+        question=request.question,
+        feedback=request.rating,
+        turn_id=request.message_id,
+    )
+    return {"status": "ok", "feedback": entry}

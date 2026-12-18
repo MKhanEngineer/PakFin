@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from contextlib import nullcontext
 from datetime import date, datetime, timezone
+import html
 from typing import Any
 from uuid import uuid4
 
 from pakfin.data.csv_loader import HistoricalDataset
 from pakfin.data.market_queries import PriceQueryResult, PriceQueryStatus, query_historical_prices
-from pakfin.memory import add_past_finding, get_watched_symbols, set_watched_symbols
+from pakfin.memory import add_past_finding, get_watched_symbols, record_feedback, set_watched_symbols
 from pakfin.observability import PakFinCallbackHandler, RunTrace
 from pakfin.providers.financial_data import (
     ExternalDataUnavailable,
@@ -136,7 +138,10 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
                     quick_prompts[1]: "Tell me about HBL stock",
                     quick_prompts[2]: "How did HBL perform in January 2024? Cite sources.",
                 }[prompt]
-    question = selected_prompt
+    retry_question = None
+    if hasattr(st, "session_state"):
+        retry_question = st.session_state.pop("retry_question", None)
+    question = retry_question or selected_prompt
     if question is None and hasattr(st, "chat_input"):
         question = st.chat_input("Ask about any PSX stock, gold, or market trend...")
     elif question is None:
@@ -153,7 +158,15 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
         return None
 
     trace = RunTrace(question=question.strip())
-    callbacks = [PakFinCallbackHandler(trace)]
+    if hasattr(st, "chat_message"):
+        with st.chat_message("user", avatar="👤"):
+            st.markdown(question.strip())
+    status_container = None
+    if callable(getattr(st, "status", None)):
+        status_container = st.status("Researching...", expanded=True)
+        status_container.update(label="Planning your question...", state="running", expanded=True)
+    progress = (lambda label: status_container.update(label=label, state="running", expanded=True)) if status_container else None
+    callbacks = [PakFinCallbackHandler(trace, progress_callback=progress)]
     session_state = getattr(st, "session_state", None)
     thread_id = str(uuid4())
     if session_state is not None:
@@ -164,19 +177,40 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
     config = {"configurable": {"thread_id": thread_id}, "callbacks": callbacks}
 
     try:
-        invoke = graph.invoke
-        try:
-            result = invoke({"question": question.strip()}, config=config)
-        except TypeError:
-            result = invoke({"question": question.strip()})
+        if callable(getattr(graph, "stream", None)) and status_container is not None:
+            result = {}
+            for event in graph.stream(
+                {"question": question.strip()}, config=config, stream_mode="updates"
+            ):
+                if not isinstance(event, dict):
+                    continue
+                for node, update in event.items():
+                    if node == "interpret":
+                        status_container.update(label="Searching PSX historical data & ChromaDB…", state="running", expanded=True)
+                    elif node == "collect":
+                        status_container.update(label="Validating facts & grounding…", state="running", expanded=True)
+                    elif node == "validate":
+                        status_container.update(label="Writing grounded response…", state="running", expanded=True)
+                    if isinstance(update, dict):
+                        result.update(update)
+        else:
+            invoke = graph.invoke
+            try:
+                result = invoke({"question": question.strip()}, config=config)
+            except TypeError:
+                result = invoke({"question": question.strip()})
     except Exception:
         trace.finish()
+        if status_container:
+            status_container.update(label="Research could not be completed", state="error", expanded=False)
         if hasattr(st, "session_state"):
             st.session_state["last_trace"] = trace.to_dict()
         _render_trace(st, trace)
         st.error("The research workflow is unavailable. Please try again later.")
         return None
     trace.finish()
+    if status_container:
+        status_container.update(label=f"Researched in {trace.latency_seconds:.1f}s", state="complete", expanded=False)
     if hasattr(st, "session_state"):
         st.session_state["last_trace"] = trace.to_dict()
 
@@ -187,17 +221,20 @@ def render_research_ui(st: object, graph: object | None) -> dict[str, object] | 
     answer = result["answer"]
     try:
         display_answer = prepare_answer_for_display(answer)
-        rendered = format_research_answer(display_answer)
+        rendered = _natural_answer(display_answer)
     except Exception:
         st.error("The research answer could not be validated safely and was withheld.")
         return None
 
     _record_turn(st, question=question.strip(), answer=display_answer, trace=trace.to_dict())
     if hasattr(st, "chat_message"):
-        with st.chat_message("assistant"):
+        with st.chat_message("assistant", avatar="✨"):
             st.markdown(rendered)
     else:
         st.markdown(rendered)
+    turn = st.session_state.get("chat_history", [])[-1] if hasattr(st, "session_state") and st.session_state.get("chat_history") else {"question": question.strip(), "rendered": rendered, "trace": trace.to_dict()}
+    _render_action_bar(st, turn, len(st.session_state.get("chat_history", [])) - 1 if hasattr(st, "session_state") else 0)
+    _render_saved_trace(st, turn.get("trace"))
     return display_answer.model_dump(mode="python")
 
 
@@ -337,11 +374,12 @@ def _render_chat_history(st: object) -> None:
         for turn in history[-12:]:
             if not isinstance(turn, dict):
                 continue
-            with st.chat_message("user"):
+            with st.chat_message("user", avatar="👤"):
                 st.markdown(str(turn.get("question", "")))
-            with st.chat_message("assistant"):
+            with st.chat_message("assistant", avatar="✨"):
                 st.markdown(str(turn.get("rendered", turn.get("summary", ""))))
-                _render_saved_trace(st, turn.get("trace"))
+            _render_action_bar(st, turn, history.index(turn))
+            _render_saved_trace(st, turn.get("trace"))
         return
     st.subheader("Conversation (this session)")
     for turn in history[-6:]:
@@ -369,6 +407,49 @@ def _render_saved_trace(st: object, data: Any) -> None:
         if sources:
             st.markdown("**Sources**\n" + "\n".join(f"- {item}" for item in sources))
         st.caption(f"Latency: {data.get('latency_seconds', data.get('latency', '—'))}s · Model calls: {data.get('model_calls', '—')} · Tools: {', '.join(data.get('tool_names', data.get('tools', [])) or [])}")
+
+
+def _render_action_bar(st: object, turn: dict[str, Any], index: int) -> None:
+    """Render retry, response feedback, and browser clipboard actions."""
+    columns = getattr(st, "columns", None)
+    if not callable(columns):
+        return
+    turn_id = str(turn.setdefault("turn_id", uuid4()))
+    cols = columns([0.6, 0.6, 0.6, 0.6, 6])
+    if cols[0].button("↻", key=f"retry_{turn_id}", help="Retry this prompt"):
+        if hasattr(st, "session_state"):
+            st.session_state["retry_question"] = str(turn.get("question", ""))
+            st.rerun()
+    if cols[1].button("👍", key=f"like_{turn_id}", help="Like this response"):
+        _save_feedback(st, turn, "like")
+    if cols[2].button("👎", key=f"dislike_{turn_id}", help="Dislike this response"):
+        _save_feedback(st, turn, "dislike")
+    answer = html.escape(str(turn.get("rendered", turn.get("summary", ""))), quote=True)
+    copy_html = (
+        '<button class="pakfin-copy" title="Copy response" aria-label="Copy response" '
+        'onclick="navigator.clipboard.writeText(this.nextElementSibling.value).then('
+        "()=>{this.textContent='✓';setTimeout(()=>this.textContent='⧉',900)}"
+        f')">⧉</button><textarea style="display:none">{answer}</textarea>'
+    )
+    html_method = getattr(cols[3], "html", None)
+    if callable(html_method):
+        html_method(copy_html, unsafe_allow_javascript=True)
+    if turn.get("feedback"):
+        cols[4].caption("Thanks for the feedback.")
+
+
+def _save_feedback(st: object, turn: dict[str, Any], feedback: str) -> None:
+    turn["feedback"] = feedback
+    if hasattr(st, "session_state"):
+        st.session_state["chat_history"] = st.session_state.get("chat_history", [])
+    try:
+        record_feedback(
+            question=str(turn.get("question", "")),
+            feedback=feedback,
+            turn_id=str(turn.get("turn_id", "")),
+        )
+    except Exception:
+        pass
 
 
 def _record_turn(st: object, *, question: str, answer: Any, trace: dict[str, Any] | None = None) -> None:
@@ -399,7 +480,7 @@ def _record_turn(st: object, *, question: str, answer: Any, trace: dict[str, Any
             sid = getattr(source, "source_id", None) or (source.get("source_id") if isinstance(source, dict) else None)
             if sid and sid not in source_names:
                 source_names.append(str(sid))
-        history.append({"question": question, "summary": summary, "status": str(status), "rendered": rendered, "trace": {**(trace or {}), "sources": source_names}})
+        history.append({"turn_id": str(uuid4()), "question": question, "summary": summary, "status": str(status), "rendered": rendered, "trace": {**(trace or {}), "sources": source_names}})
         st.session_state["chat_history"] = history[-20:]
     try:
         if str(status).lower() in {"complete", "partial"} and not _looks_like_test_memory({"question": question, "summary": summary, "status": status, "symbols": symbols}):
@@ -416,6 +497,15 @@ def _natural_answer(answer: Any) -> str:
         clean_summary = clean_summary[len("takeaway:"):].strip()
     lines = [clean_summary]
     findings = getattr(answer, "findings", None) or (answer.get("findings", []) if isinstance(answer, dict) else [])
+    if clean_summary.lower() == "answer based on the collected research evidence." or any(
+        (getattr(getattr(item, "kind", None), "value", None) or (item.get("kind") if isinstance(item, dict) else None)) == "assumption"
+        for item in findings
+    ):
+        # Preserve complete detail when a synthesizer supplied no conversational summary.
+        try:
+            return format_research_answer(prepare_answer_for_display(answer))
+        except Exception:
+            pass
     # Surface one useful live quote without dumping daily rows, rigid sections, or source IDs.
     for finding in findings:
         claim = getattr(finding, "claim", None) or (finding.get("claim") if isinstance(finding, dict) else "")
@@ -423,6 +513,15 @@ def _natural_answer(answer: Any) -> str:
         if kind == "fact" and claim and "latest close" in str(claim).lower() and str(claim) not in lines[0]:
             lines.append(str(claim))
             break
+    if not findings:
+        status = getattr(getattr(answer, "status", None), "value", None) or (answer.get("status") if isinstance(answer, dict) else None)
+        if status == "needs_clarification":
+            lines.append("A clarification will help me answer accurately.")
+        unavailable = getattr(answer, "unavailable_items", None) or (answer.get("unavailable_items", []) if isinstance(answer, dict) else [])
+        limitations = getattr(answer, "limitations", None) or (answer.get("limitations", []) if isinstance(answer, dict) else [])
+        details = [str(item) for item in [*unavailable, *limitations] if item]
+        if details:
+            lines.extend(details[:3])
     if len(lines) == 1 and not lines[0]:
         return "I couldn't find enough verified information to answer that yet."
     return "\n\n".join(lines)
