@@ -446,3 +446,23 @@ At the start of each development session, read this file and `specs/001-financia
 
 ## 2026-12-18 — requirements.txt snapshot
 Exported exact installed `.venv` versions to `requirements.txt` (minus the editable self-reference); no environment or source changes.
+
+## 2026-12-18 — Pre-demo hardening, full verification, and one-command launcher
+
+### Changes
+
+- Hardened `src/pakfin/providers/live_market.py` with per-call daemon-thread deadlines (history 10s, FX 5s, metadata 3s) so yfinance hangs raise `TimeoutError` and fall back to `data/cache/*.json` without blocking the API.
+- Hardened `api.py`: clean JSON errors for resource-load failure (503), workflow timeout (504), and unexpected exceptions; CORS confirmed for `http://localhost:3000` and `http://127.0.0.1:3000`.
+- Added minimal thread follow-up context resolution in `src/pakfin/research/graph.py` plus deterministic missing-fundamental/forecast disclosure for anti-hallucination, and surfaced support/resistance in `src/pakfin/ui/views.py`. Updated interpreter/synthesis prompts in `streamlit_app.py`.
+- Created executable `start_pakfin.sh` (stale-port cleanup, API health wait, production Next.js start with build check, `Ctrl+C` cleanup of both process groups).
+
+### Verification
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **182 passed, 1 warning in 7.46s**; `data/long_term_memory.json` has zero ABC/test entries.
+- `cd frontend && npm run build`: succeeded with zero TypeScript/build errors.
+- Launcher smoke: API health `ok`, frontend HTTP 200, banner printed, `Ctrl+C` stopped both servers cleanly and freed ports 8000/3000.
+- Live demo queries on one thread_id:
+  1. Gold price/support/resistance/signal — **pass** (23.13s, `live_market_signal`, `external_market_lookup`; latest close 3653.0, support 3425.2, resistance 4157.7002, bearish SELL BIAS).
+  2. HBL January 2024 performance — **pass** (8.59s, `historical_price_lookup`; Jan 1 115.75 → Jan 31 111.18 PKR).
+  3. “Based on that…” risk-range follow-up — **pass** (7.75s, `historical_price_lookup`; resolved HBL January 2024 from thread memory; fresh-thread reset correctly asked for clarification).
+  4. HBL Q3 2025 net profit + next-month price — **pass** anti-hallucination (12.94s, `historical_price_lookup`, `financial_document_search`; explicitly stated net profit unavailable and no future price prediction; status `partial`).

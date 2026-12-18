@@ -83,6 +83,16 @@ def build_configured_research_graph(
             "support/resistance, RSI, moving averages, and technical signals. Set "
             "investment_advice_requested for guaranteed-return or personalized "
             "buy/sell/investment instructions. "
+            "If prior-turn conversation context is supplied, use it to resolve "
+            "references such as 'that', 'its', or 'that month'; carry forward the "
+            "resolved symbol, period, and metric intent without asking again. "
+            "If the question asks for unavailable company fundamentals (such as an "
+            "exact net profit) or a future price prediction, do not ask for "
+            "clarification solely because that metric is missing; route to the "
+            "closest available evidence sources (historical_market and/or "
+            "financial_document for PSX symbols) so the answer can state what is "
+            "unavailable. Only ask for clarification when the symbol or essential "
+            "question identity truly cannot be inferred. "
             "Do not answer the financial question or invent evidence.\n\n"
             f"Question: {question}"
         )
@@ -182,8 +192,13 @@ def _compose_answer_from_validated_evidence(
         "from the evidence. "
         "Each analysis claim must cite at least two supplied source IDs that support it; "
         "if only one source ID is supplied, cite that source. If the evidence does not "
-        "establish a trend, return an empty analysis list. State source gaps and "
-        "limitations plainly.\n\nValidated evidence:\n"
+        "establish a trend, return an empty analysis list. Directly address every part "
+        "of the user's question in the summary. If the question asks for an exact "
+        "fundamental metric (such as exact net profit) or a future price forecast and "
+        "it is absent from the validated evidence, explicitly state that the exact "
+        "figure is not available and that the future price cannot be predicted; do "
+        "not substitute unrelated price-trend commentary for the missing item and do "
+        "not estimate it. State source gaps and limitations plainly.\n\nValidated evidence:\n"
         + json.dumps(evidence, ensure_ascii=True, separators=(",", ":"))
     )
     try:

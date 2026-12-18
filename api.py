@@ -8,8 +8,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import BaseModel, Field
 
@@ -88,6 +89,15 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled API error on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "An unexpected error occurred. Please try again."},
+    )
 
 
 class ChatRequest(BaseModel):
@@ -171,16 +181,31 @@ def health() -> dict[str, Any]:
 
 @app.post("/api/chat", response_model=ChatResponse)
 def chat(request: ChatRequest) -> ChatResponse:
-    resources = _get_resources()
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=422, detail="question must not be empty")
+
+    try:
+        resources = _get_resources()
+    except Exception:
+        logger.exception("Failed to load PakFin resources for chat request")
+        raise HTTPException(
+            status_code=503,
+            detail="The research service is currently unavailable. Please try again shortly.",
+        )
 
     trace = RunTrace(question=question)
     callbacks = [PakFinCallbackHandler(trace)]
     config = {"configurable": {"thread_id": request.thread_id}, "callbacks": callbacks}
     try:
         result = resources.graph.invoke({"question": question}, config=config)
+    except TimeoutError:
+        trace.finish()
+        logger.exception("Research graph invocation timed out")
+        raise HTTPException(
+            status_code=504,
+            detail="The research workflow timed out while contacting an external provider. Please try again.",
+        )
     except Exception:
         trace.finish()
         logger.exception("Research graph invocation failed")

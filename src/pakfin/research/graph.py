@@ -32,6 +32,7 @@ class ResearchState(TypedDict, total=False):
     critique: str
     trace_steps: list[str]
     tool_calls: list[str]
+    last_turn: dict[str, Any]
 
 
 def build_research_graph(
@@ -68,21 +69,33 @@ def build_research_graph(
                 "trace_steps": _trace(state, "planner:interpret"),
             }
         try:
-            interpreted = interpreter(question.strip())
+            raw_question = question.strip()
+            prior_turn = state.get("last_turn") if isinstance(state.get("last_turn"), Mapping) else {}
+            interpret_question = raw_question
+            context = _followup_context(prior_turn, state.get("answer"), raw_question)
+            if context:
+                interpret_question = (
+                    f"{raw_question}\n\nConversation context from the previous turn "
+                    f"(use only to resolve references like 'that', 'its', or 'that month'):\n{context}"
+                )
+            interpreted = interpreter(interpret_question)
             if not isinstance(interpreted, Mapping):
                 raise ValueError("request interpretation must be a mapping")
             interpretation = dict(interpreted)
-            interpretation.setdefault("question", question.strip())
+            interpretation["question"] = raw_question
+            if context:
+                interpretation = _resolve_followup_interpretation(interpretation, prior_turn)
             requirements = _source_requirements(interpretation)
-            augmented = _augment_source_requirements(question.strip(), interpretation, requirements, known)
+            augmented = _augment_source_requirements(raw_question, interpretation, requirements, known)
             interpretation["source_requirements"] = sorted(augmented)
             if "live_market_signal" in augmented:
                 interpretation["live_market_symbol"] = _extract_live_symbol(
-                    question.strip(), interpretation
+                    raw_question, interpretation
                 )
             return {
-                "question": question.strip(),
+                "question": raw_question,
                 "interpretation": interpretation,
+                "last_turn": {"question": raw_question, "interpretation": interpretation},
                 "trace_steps": _trace(state, "planner:interpret"),
             }
         except Exception:
@@ -309,6 +322,18 @@ def build_research_graph(
                 answer["status"] = state["status"]
             answer.setdefault("unavailable_items", state.get("unavailable_items", []))
             answer.setdefault("limitations", state.get("limitations", []))
+            missing_notes = _missing_answer_notes(
+                state.get("question", ""), state.get("findings") or []
+            )
+            if missing_notes and state.get("findings"):
+                summary_text = str(answer.get("summary") or "").strip()
+                answer["summary"] = " ".join([summary_text, *missing_notes]).strip()
+                answer["unavailable_items"] = [
+                    *(answer.get("unavailable_items") or []),
+                    *missing_notes,
+                ]
+                if answer.get("status") == "complete":
+                    answer["status"] = "partial"
             return {"answer": answer, "trace_steps": _trace(state, "synthesizer:compose")}
         except Exception:
             return {
@@ -404,6 +429,113 @@ _GENERIC_LIVE_PATTERNS = (
     r"\breal[- ]time\b",
 )
 _TICKER_STOPWORDS = {"RSI", "SMA", "XAU", "USD", "PKR"}
+
+
+_FOLLOWUP_PATTERNS = (
+    r"\bbased on (?:that|this|it|your answer)\b",
+    r"\bwhat about (?:that|it|its|the)\b",
+    r"\bsame (?:stock|company|symbol|month|period|range)\b",
+    r"\bthat (?:month|stock|company|symbol|period|range)\b",
+    r"\bits risk range\b",
+    r"\bin that month\b",
+)
+
+
+def _is_followup_question(question: str) -> bool:
+    normalized = re.sub(r"\s+", " ", question.casefold()).strip()
+    if any(re.search(pattern, normalized) for pattern in _FOLLOWUP_PATTERNS):
+        return True
+    if re.match(r"^(?:and|what about|how about)\b", normalized) and re.search(
+        r"\b(?:its|it|that|those|them|their|same|previous|earlier)\b", normalized
+    ):
+        return True
+    return False
+
+
+def _followup_context(
+    prior_turn: Mapping[str, Any], prior_answer: Any, question: str
+) -> str:
+    if not _is_followup_question(question):
+        return ""
+    parts: list[str] = []
+    previous_question = prior_turn.get("question")
+    if isinstance(previous_question, str) and previous_question.strip():
+        parts.append(f"Previous question: {previous_question.strip()}")
+    interpretation = prior_turn.get("interpretation")
+    if isinstance(interpretation, Mapping):
+        for key in (
+            "symbols",
+            "date_range",
+            "live_market_symbol",
+            "metrics",
+            "source_requirements",
+        ):
+            value = interpretation.get(key)
+            if value:
+                parts.append(f"Previous {key}: {value}")
+    if isinstance(prior_answer, Mapping):
+        status = str(prior_answer.get("status") or "").casefold()
+        summary = prior_answer.get("summary")
+        if status != "needs_clarification" and isinstance(summary, str) and summary.strip():
+            parts.append(f"Previous answer summary: {summary.strip()}")
+    return "; ".join(parts)
+
+
+def _resolve_followup_interpretation(
+    interpretation: dict[str, Any], prior_turn: Mapping[str, Any]
+) -> dict[str, Any]:
+    if not (interpretation.get("needs_clarification") or interpretation.get("clarification")):
+        return interpretation
+    prior = prior_turn.get("interpretation")
+    if not isinstance(prior, Mapping):
+        return interpretation
+    for key in ("symbols", "date_range", "live_market_symbol"):
+        if not interpretation.get(key) and prior.get(key):
+            interpretation[key] = prior.get(key)
+    if not (interpretation.get("symbols") or interpretation.get("live_market_symbol")):
+        return interpretation
+    interpretation["needs_clarification"] = False
+    interpretation["clarification"] = None
+    requirements = list(interpretation.get("source_requirements") or [])
+    prior_requirements = prior.get("source_requirements")
+    if isinstance(prior_requirements, (list, tuple, set)):
+        requirements.extend(str(item) for item in prior_requirements)
+    if interpretation.get("symbols"):
+        requirements.append("historical_market")
+    interpretation["source_requirements"] = sorted(set(requirements))
+    return interpretation
+
+
+def _missing_answer_notes(question: str, findings: list[Any]) -> list[str]:
+    normalized = re.sub(r"\s+", " ", question.casefold()).strip()
+    claims = " ".join(
+        str(item.get("claim") or "")
+        for item in findings
+        if isinstance(item, Mapping)
+    ).casefold()
+    notes: list[str] = []
+    if re.search(r"\bnet\s+profit\b", normalized) and "net profit" not in claims:
+        notes.append(
+            "The exact net profit figure requested is unavailable in the validated evidence."
+        )
+    elif (
+        re.search(r"\b(?:revenue|earnings|eps|dividend|total\s+assets|liabilities|equity)\b", normalized)
+        and not re.search(
+            r"\b(?:revenue|earnings|eps|dividend|total\s+assets|liabilities|equity)\b", claims
+        )
+    ):
+        notes.append(
+            "The requested company fundamental figure is unavailable in the validated evidence."
+        )
+    asks_future_price = (
+        bool(re.search(r"\b(?:next\s+month|next\s+year|future)\b", normalized))
+        and bool(re.search(r"\b(?:price|stock|share)\b", normalized))
+    ) or bool(re.search(r"\b(?:price\s+forecast|predict|price\s+target)\b", normalized))
+    if asks_future_price:
+        notes.append(
+            "A future stock price forecast is unavailable; PakFin does not predict future prices."
+        )
+    return notes
 
 
 def _requests_personalized_advice(question: str) -> bool:

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pandas as pd
 import yfinance as yf
 from pydantic import BaseModel, ConfigDict, Field
+
+T = TypeVar("T")
 
 
 class OHLCVRow(BaseModel):
@@ -56,6 +60,29 @@ GLOBAL_TICKERS = {
     "BRK-B",
 }
 DEFAULT_PERIOD = "6mo"
+HISTORY_TIMEOUT_S = 10.0
+METADATA_TIMEOUT_S = 3.0
+FX_TIMEOUT_S = 5.0
+
+
+def _run_with_timeout(func: Callable[[], T], timeout_s: float) -> T:
+    """Run a blocking provider call in a daemon thread with a hard deadline."""
+    outcome: dict[str, Any] = {}
+
+    def target() -> None:
+        try:
+            outcome["value"] = func()
+        except BaseException as exc:  # preserve provider exceptions for fallback handling
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(timeout_s)
+    if worker.is_alive():
+        raise TimeoutError(f"provider call timed out after {timeout_s:.1f}s")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["value"]
 
 
 def _cache_dir() -> Path:
@@ -115,7 +142,10 @@ def _rows_from_history(df: pd.DataFrame) -> list[OHLCVRow]:
 
 def _fetch_pkr_per_usd() -> float | None:
     try:
-        df = yf.Ticker("PKR=X").history(period="5d", interval="1d", auto_adjust=False)
+        df = _run_with_timeout(
+            lambda: yf.Ticker("PKR=X").history(period="5d", interval="1d", auto_adjust=False),
+            FX_TIMEOUT_S,
+        )
         rows = _rows_from_history(df)
         if rows:
             return rows[-1].close
@@ -155,7 +185,10 @@ def fetch_live_market(symbol: str, *, period: str = DEFAULT_PERIOD, force_refres
         pass
 
     try:
-        df = yf.Ticker(ticker).history(period=period, interval="1d", auto_adjust=False)
+        df = _run_with_timeout(
+            lambda: yf.Ticker(ticker).history(period=period, interval="1d", auto_adjust=False),
+            HISTORY_TIMEOUT_S,
+        )
         history = _rows_from_history(df)
         if not history:
             raise RuntimeError(f"No market history returned for {ticker}")
@@ -168,9 +201,13 @@ def fetch_live_market(symbol: str, *, period: str = DEFAULT_PERIOD, force_refres
 
         currency = None
         try:
-            fast = getattr(yf.Ticker(ticker), "fast_info", None)
-            if fast is not None:
-                currency = getattr(fast, "currency", None) or (fast.get("currency") if isinstance(fast, dict) else None)
+            def _currency_from_metadata() -> str | None:
+                fast = getattr(yf.Ticker(ticker), "fast_info", None)
+                if fast is None:
+                    return None
+                return getattr(fast, "currency", None) or (fast.get("currency") if isinstance(fast, dict) else None)
+
+            currency = _run_with_timeout(_currency_from_metadata, METADATA_TIMEOUT_S)
         except Exception:
             currency = None
 

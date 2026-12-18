@@ -506,13 +506,15 @@ def _natural_answer(answer: Any) -> str:
             return format_research_answer(prepare_answer_for_display(answer))
         except Exception:
             pass
-    # Surface one useful live quote without dumping daily rows, rigid sections, or source IDs.
-    for finding in findings:
-        claim = getattr(finding, "claim", None) or (finding.get("claim") if isinstance(finding, dict) else "")
-        kind = getattr(getattr(finding, "kind", None), "value", None) or (finding.get("kind") if isinstance(finding, dict) else None)
-        if kind == "fact" and claim and "latest close" in str(claim).lower() and str(claim) not in lines[0]:
-            lines.append(str(claim))
-            break
+    # Surface the latest live quote plus support/resistance without dumping daily rows.
+    live_labels = ("latest close", "30-day support", "30-day resistance")
+    for label in live_labels:
+        for finding in findings:
+            claim = getattr(finding, "claim", None) or (finding.get("claim") if isinstance(finding, dict) else "")
+            kind = getattr(getattr(finding, "kind", None), "value", None) or (finding.get("kind") if isinstance(finding, dict) else None)
+            if kind in ("fact", "calculation") and claim and label in str(claim).lower() and str(claim) not in lines[0]:
+                lines.append(str(claim))
+                break
     if not findings:
         status = getattr(getattr(answer, "status", None), "value", None) or (answer.get("status") if isinstance(answer, dict) else None)
         if status == "needs_clarification":
