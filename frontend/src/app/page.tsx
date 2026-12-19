@@ -45,12 +45,23 @@ type ChatMessage = {
 };
 
 type Finding = {
+  finding_id?: string;
   timestamp?: string;
   question?: string;
   summary?: string;
+  rendered?: string;
   status?: string;
   symbols?: string[];
+  sources?: string[];
+  tool_names?: string[];
+  model_calls?: number;
+  latency_s?: number;
+  thread_id?: string | null;
 };
+
+function findingKey(finding: Finding, index: number) {
+  return finding.finding_id || finding.timestamp || `${index}-${finding.question || ""}`;
+}
 
 const STARTERS: { label: string; prompt: string }[] = [
   {
@@ -147,6 +158,9 @@ export default function Home() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sharedId, setSharedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyNotice, setHistoryNotice] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   const loadMemory = useCallback(async () => {
@@ -204,6 +218,8 @@ export default function Home() {
       if (!question || loading) return;
       setInput("");
       setError(null);
+      setSelectedFindingId(null);
+      setHistoryNotice(null);
       const userMsg: ChatMessage = {
         id: newId(),
         role: "user",
@@ -311,11 +327,77 @@ export default function Home() {
     }
   }, []);
 
+  const openSavedFinding = useCallback(async (finding: Finding, index: number) => {
+    const key = findingKey(finding, index);
+    setSelectedFindingId(key);
+    setHistoryNotice(null);
+    setError(null);
+    setHistoryLoading(true);
+    let item = finding;
+    try {
+      const reference = finding.finding_id || finding.timestamp;
+      if (reference) {
+        const res = await fetch(
+          `${API_BASE}/api/memory/findings/${encodeURIComponent(reference)}`,
+        );
+        if (res.ok) {
+          const body = await res.json();
+          if (body?.finding && typeof body.finding === "object") {
+            item = body.finding as Finding;
+          }
+        }
+      }
+    } catch {
+      // fall back to the finding already loaded in the sidebar
+    }
+    const question = (item.question || "").trim();
+    const response = (item.rendered || item.summary || "").trim();
+    if (!question && !response) {
+      setMessages([]);
+      setHistoryNotice("This saved finding has no saved transcript to display.");
+      setThreadId((current) => item.thread_id || current || newId());
+      setHistoryLoading(false);
+      return;
+    }
+    const restored: ChatMessage[] = [];
+    if (question) {
+      restored.push({
+        id: `saved-user-${key}`,
+        role: "user",
+        content: question,
+      });
+    }
+    if (response) {
+      restored.push({
+        id: `saved-assistant-${key}`,
+        role: "assistant",
+        content: response,
+        question,
+        status: item.status,
+        sources: Array.isArray(item.sources) ? item.sources : [],
+        toolNames: Array.isArray(item.tool_names) ? item.tool_names : [],
+        modelCalls: Number(item.model_calls || 0),
+        latencyS: Number(item.latency_s || 0),
+        feedback: null,
+      });
+    } else {
+      setHistoryNotice("This saved finding has no saved response transcript yet.");
+    }
+    setMessages(restored);
+    setThreadId(item.thread_id || `saved-${key}`);
+    setInput("");
+    setLoading(false);
+    setHistoryLoading(false);
+  }, []);
+
   const startNewChat = () => {
     setThreadId(newId());
     setMessages([]);
     setError(null);
     setInput("");
+    setSelectedFindingId(null);
+    setHistoryNotice(null);
+    setHistoryLoading(false);
   };
 
   const addSymbol = async () => {
@@ -352,7 +434,7 @@ export default function Home() {
     }
   };
 
-  const empty = messages.length === 0 && !loading;
+  const empty = messages.length === 0 && !loading && !historyLoading && !historyNotice;
 
   return (
     <div className="flex h-screen w-full overflow-hidden bg-[#F8FAFC] text-slate-900">
@@ -447,21 +529,37 @@ export default function Home() {
                   Findings you research will appear here.
                 </span>
               )}
-              {findings.slice(0, 8).map((finding, idx) => (
-                <div
-                  key={`${finding.timestamp || idx}`}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2"
-                >
-                  <p className="line-clamp-2 text-xs font-medium text-slate-700">
-                    {finding.question || "Saved finding"}
-                  </p>
-                  {finding.status && (
-                    <span className="mt-1 inline-block rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-slate-500">
-                      {finding.status}
-                    </span>
-                  )}
-                </div>
-              ))}
+              {findings.slice(0, 8).map((finding, idx) => {
+                const key = findingKey(finding, idx);
+                const active = selectedFindingId === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => openSavedFinding(finding, idx)}
+                    aria-label={`Open saved finding: ${finding.question || "Saved finding"}`}
+                    className={`w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                      active
+                        ? "border-blue-300 bg-blue-50"
+                        : "border-slate-200 bg-white hover:border-blue-200 hover:bg-slate-50"
+                    }`}
+                  >
+                    <p className="line-clamp-2 text-xs font-medium text-slate-700">
+                      {finding.question || "Saved finding"}
+                    </p>
+                    <div className="mt-1 flex items-center gap-1.5">
+                      {finding.status && (
+                        <span className="inline-block rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-slate-500">
+                          {finding.status}
+                        </span>
+                      )}
+                      {!finding.summary && !finding.rendered && (
+                        <span className="text-[10px] text-slate-400">No transcript</span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           </section>
         </div>
@@ -504,7 +602,14 @@ export default function Home() {
         </header>
 
         <div className="flex-1 overflow-y-auto px-4 pb-44 pt-2 md:px-8">
-          {empty ? (
+          {historyLoading ? (
+            <div className="mx-auto flex min-h-[30vh] w-full max-w-3xl items-center justify-center">
+              <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600 shadow-sm">
+                <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
+                Loading saved conversation…
+              </div>
+            </div>
+          ) : empty ? (
             <div className="mx-auto flex min-h-[55vh] w-full max-w-3xl flex-col items-center justify-center text-center">
               <div className="mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-violet-600 text-white shadow-lg shadow-blue-200">
                 <Sparkles className="h-7 w-7" />
@@ -561,6 +666,14 @@ export default function Home() {
                       />
                     </div>
                   ),
+                )}
+                {historyNotice && (
+                  <div
+                    role="status"
+                    className="mx-auto w-full max-w-3xl rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm text-slate-600"
+                  >
+                    {historyNotice}
+                  </div>
                 )}
                 <ProgressCard active={loading} />
                 {error && (

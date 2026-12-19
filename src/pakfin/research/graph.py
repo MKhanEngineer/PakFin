@@ -168,7 +168,7 @@ def build_research_graph(
                 unavailable_items=[
                     "Personalized investment instructions and guaranteed returns are unavailable."
                 ],
-                limitations=[message],
+                limitations=[],
             )
         }
 
@@ -471,15 +471,12 @@ _TICKER_STOPWORDS = {"RSI", "SMA", "XAU", "USD", "PKR"}
 
 
 _GREETING_REPLY = (
-    "Hi! I'm doing well, thanks for asking. I'm PakFin, your AI financial research "
-    "assistant. I can help you explore Pakistan Stock Exchange (PSX) historical data, "
-    "live gold prices, support/resistance levels, and technical signals. How can I "
-    "assist you today?"
+    "Hi! I'm doing well, thanks for asking—I'm PakFin, your AI financial research "
+    "assistant for PSX stocks, live gold prices, and market research. How can I help today?"
 )
 _OFF_TOPIC_REPLY = (
-    "I'm PakFin, so I'm focused specifically on financial research: PSX stocks, live "
-    "gold prices, market trends, and technical indicators. Please ask me a financial "
-    "question and I'll be glad to help."
+    "I can't assist with this, as it falls outside the scope of PakFin—I'm here to help "
+    "with PSX stocks, live gold prices, and market research."
 )
 _GREETING_RE = re.compile(
     r"^(?:(?:hi|hello|hey|hiya|good\s+(?:morning|afternoon|evening)"
@@ -518,20 +515,276 @@ _OFF_TOPIC_RE = re.compile(
             r"\bhotel\b",
             r"\brestaurant\b",
             r"\bvacation\b",
+            r"\bvisit(?:ing)?\b",
+            r"\btrip\b",
+            r"\btrap\s+plan\b",
+            r"\bplan(?:ning)?\s+(?:a\s+)?(?:trip|travel|visit|vacation)\b",
+            r"\bcapital\s+of\b",
+            r"\btranslate\b",
         )
     )
 )
+_OFF_TOPIC_WORDS = frozenset(
+    {
+        "recipe",
+        "biryani",
+        "cooking",
+        "bake",
+        "weather",
+        "temperature",
+        "cricket",
+        "football",
+        "soccer",
+        "tennis",
+        "movie",
+        "film",
+        "netflix",
+        "joke",
+        "poem",
+        "song",
+        "music",
+        "homework",
+        "python",
+        "javascript",
+        "programming",
+        "debugging",
+        "travel",
+        "flight",
+        "hotel",
+        "restaurant",
+        "vacation",
+        "holiday",
+        "tourist",
+        "tourism",
+        "itinerary",
+        "visit",
+        "trip",
+        "verse",
+        "novel",
+        "sing",
+        "recipe",
+        "vist",
+        "vesit",
+        "trp",
+    }
+)
+_FINANCE_SAFE_TOKENS = frozenset(
+    {
+        "about",
+        "after",
+        "analysis",
+        "analyze",
+        "average",
+        "assets",
+        "balance",
+        "bank",
+        "banks",
+        "based",
+        "close",
+        "closing",
+        "company",
+        "companies",
+        "compare",
+        "current",
+        "daily",
+        "date",
+        "dividend",
+        "earnings",
+        "equity",
+        "exchange",
+        "financial",
+        "finance",
+        "forecast",
+        "fundamental",
+        "gold",
+        "high",
+        "historical",
+        "history",
+        "hold",
+        "index",
+        "indices",
+        "invest",
+        "investment",
+        "investor",
+        "latest",
+        "level",
+        "levels",
+        "liabilities",
+        "live",
+        "low",
+        "market",
+        "markets",
+        "metric",
+        "metrics",
+        "money",
+        "month",
+        "monthly",
+        "moving",
+        "net",
+        "open",
+        "opening",
+        "perform",
+        "performance",
+        "plan",
+        "portfolio",
+        "price",
+        "prices",
+        "profit",
+        "profits",
+        "rate",
+        "rates",
+        "range",
+        "recommend",
+        "report",
+        "resistance",
+        "return",
+        "returns",
+        "revenue",
+        "risk",
+        "sell",
+        "share",
+        "shares",
+        "signal",
+        "signals",
+        "stock",
+        "stocks",
+        "support",
+        "symbol",
+        "symbols",
+        "target",
+        "tips",
+        "total",
+        "trade",
+        "trades",
+        "trading",
+        "trend",
+        "trends",
+        "valuation",
+        "value",
+        "volume",
+        "week",
+        "weekly",
+        "year",
+        "yearly",
+    }
+)
+
+
+def _edit_distance(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if abs(len(left) - len(right)) > 1:
+        return 2
+    previous = list(range(len(right) + 1))
+    for i, left_char in enumerate(left, start=1):
+        current = [i]
+        for j, right_char in enumerate(right, start=1):
+            cost = 0 if left_char == right_char else 1
+            current.append(
+                min(
+                    current[j - 1] + 1,
+                    previous[j] + 1,
+                    previous[j - 1] + cost,
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _matches_off_topic_typo(normalized: str) -> bool:
+    """Catch single-character typos in clearly non-financial requests."""
+    for token in re.findall(r"[a-z]+", normalized):
+        if token in _OFF_TOPIC_WORDS:
+            return True
+        if len(token) < 5 or token in _FINANCE_SAFE_TOKENS:
+            continue
+        for word in _OFF_TOPIC_WORDS:
+            if len(word) < 5 or abs(len(token) - len(word)) > 1:
+                continue
+            if _edit_distance(token, word) <= 1:
+                return True
+    return False
+
+
+_RANDOM_ENTITY_REQUEST_RE = re.compile(
+    r"^(?:who\s+(?:is|was|are|were)|tell\s+me\s+about|where\s+is|who(?:'s| is)\s+the\s+ceo)"
+)
+
+
+_NON_FINANCIAL_FILLER = frozenset(
+    {
+        "a",
+        "about",
+        "after",
+        "an",
+        "and",
+        "are",
+        "based",
+        "can",
+        "current",
+        "daily",
+        "date",
+        "for",
+        "give",
+        "i",
+        "in",
+        "is",
+        "latest",
+        "me",
+        "month",
+        "monthly",
+        "my",
+        "of",
+        "on",
+        "or",
+        "please",
+        "tell",
+        "the",
+        "to",
+        "want",
+        "was",
+        "week",
+        "weekly",
+        "were",
+        "what",
+        "when",
+        "where",
+        "who",
+        "you",
+        "year",
+        "yearly",
+    }
+)
+
+
+def _has_financial_signal(question: str, normalized: str) -> bool:
+    tokens = set(re.findall(r"[a-z]+", normalized))
+    if (tokens & _FINANCE_SAFE_TOKENS) - _NON_FINANCIAL_FILLER:
+        return True
+    if re.search(r"\b(?:psx|kse|pkr|usd|rsi|sma|xau|gc=f|stock|share|gold|market)\b", normalized):
+        return True
+    # Uppercase ticker-like tokens (e.g., HBL, MEBL, GC=F) signal finance.
+    for token in re.findall(r"\b[A-Z][A-Z0-9.\-]{1,5}\b", question):
+        if token.isupper() and token not in {"PKR", "USD"}:
+            return True
+    # Dates/months usually accompany market questions, not random entities.
+    if re.search(r"\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\b20\d{2}\b", normalized):
+        return True
+    return False
 
 
 def conversation_intent(question: str) -> tuple[str, str] | None:
     """Return a deterministic greeting/off-topic reply before financial routing."""
-    normalized = re.sub(r"\s+", " ", str(question or "").casefold()).strip()
+    raw = str(question or "")
+    normalized = re.sub(r"\s+", " ", raw.casefold()).strip()
     normalized = normalized.strip(" .,!?:;")
     if not normalized:
         return None
     if _GREETING_RE.fullmatch(normalized):
         return "greeting", _GREETING_REPLY
-    if _OFF_TOPIC_RE.search(normalized):
+    if _OFF_TOPIC_RE.search(normalized) or _matches_off_topic_typo(normalized):
+        return "off_topic", _OFF_TOPIC_REPLY
+    if _RANDOM_ENTITY_REQUEST_RE.search(normalized) and not _has_financial_signal(raw, normalized):
         return "off_topic", _OFF_TOPIC_REPLY
     return None
 

@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from pakfin.config import get_settings
 
@@ -77,16 +78,32 @@ def add_past_finding(
     summary: str,
     status: str,
     symbols: list[str] | None = None,
+    rendered: str | None = None,
+    sources: list[str] | None = None,
+    tool_names: list[str] | None = None,
+    model_calls: int | None = None,
+    latency_s: float | None = None,
+    thread_id: str | None = None,
+    finding_id: str | None = None,
     path: str | Path | None = None,
     max_items: int = 50,
 ) -> dict[str, Any]:
     mem = load_memory(path)
+    clean_sources = [str(item) for item in (sources or []) if str(item).strip()]
+    clean_tools = [str(item) for item in (tool_names or []) if str(item).strip()]
     entry = {
+        "finding_id": str(finding_id) if finding_id else str(uuid4()),
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "question": question,
         "summary": summary,
         "status": status,
         "symbols": sorted({s.strip().upper() for s in (symbols or []) if isinstance(s, str) and s.strip()}),
+        "rendered": str(rendered) if rendered else summary,
+        "sources": clean_sources,
+        "tool_names": clean_tools,
+        "model_calls": int(model_calls or 0),
+        "latency_s": float(latency_s or 0.0),
+        "thread_id": str(thread_id) if thread_id else None,
     }
     findings = mem.get("past_findings", [])
     findings.insert(0, entry)

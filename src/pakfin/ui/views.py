@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from contextlib import nullcontext
 from datetime import date, datetime, timezone
 import html
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -489,10 +490,53 @@ def _record_turn(st: object, *, question: str, answer: Any, trace: dict[str, Any
             and not _looks_like_test_memory({"question": question, "summary": summary, "status": status, "symbols": symbols})
             and not is_conversation_question(question)
         ):
-            add_past_finding(question=question, summary=str(summary), status=str(status), symbols=symbols)
+            trace_data = trace or {}
+            add_past_finding(
+                question=question,
+                summary=str(summary),
+                status=str(status),
+                symbols=symbols,
+                rendered=rendered,
+                sources=source_names,
+                tool_names=list(trace_data.get("tool_names") or []),
+                model_calls=int(trace_data.get("model_calls") or 0),
+                latency_s=float(trace_data.get("latency_seconds") or 0.0),
+                thread_id=str(st.session_state.get("thread_id")) if hasattr(st, "session_state") and st.session_state.get("thread_id") else None,
+                finding_id=str(st.session_state.get("chat_history", history)[-1].get("turn_id")) if hasattr(st, "session_state") and st.session_state.get("chat_history") else None,
+            )
     except Exception:
         # long-term memory is best-effort; never break the UI
         pass
+
+
+def _response_key(text: Any) -> str:
+    return re.sub(r"\s+", " ", str(text)).strip().casefold().strip(" .,!?:;—–-")
+
+
+def _dedupe_response_parts(parts: list[Any]) -> list[str]:
+    """Drop repeated paragraphs such as a disclaimer echoed as a limitation."""
+    cleaned: list[str] = []
+    seen: list[str] = []
+    for part in parts:
+        text = str(part).strip()
+        if not text:
+            continue
+        key = _response_key(text)
+        if not key:
+            continue
+        duplicate = False
+        for existing in seen:
+            if key == existing:
+                duplicate = True
+                break
+            if len(key) > 24 and (key in existing or existing in key):
+                duplicate = True
+                break
+        if duplicate:
+            continue
+        seen.append(key)
+        cleaned.append(text)
+    return cleaned
 
 
 def _natural_answer(answer: Any) -> str:
@@ -500,7 +544,8 @@ def _natural_answer(answer: Any) -> str:
     clean_summary = str(summary).strip()
     if clean_summary.lower().startswith("takeaway:"):
         clean_summary = clean_summary[len("takeaway:"):].strip()
-    lines = [clean_summary]
+    summary_parts = re.split(r"\n\s*\n", clean_summary) if clean_summary else [""]
+    lines = _dedupe_response_parts(summary_parts) or [clean_summary]
     findings = getattr(answer, "findings", None) or (answer.get("findings", []) if isinstance(answer, dict) else [])
     if clean_summary.lower() == "answer based on the collected research evidence." or any(
         (getattr(getattr(item, "kind", None), "value", None) or (item.get("kind") if isinstance(item, dict) else None)) == "assumption"
@@ -517,18 +562,30 @@ def _natural_answer(answer: Any) -> str:
         for finding in findings:
             claim = getattr(finding, "claim", None) or (finding.get("claim") if isinstance(finding, dict) else "")
             kind = getattr(getattr(finding, "kind", None), "value", None) or (finding.get("kind") if isinstance(finding, dict) else None)
-            if kind in ("fact", "calculation") and claim and label in str(claim).lower() and str(claim) not in lines[0]:
-                lines.append(str(claim))
+            if kind in ("fact", "calculation") and claim and label in str(claim).lower():
+                candidate = _dedupe_response_parts([*lines, str(claim)])
+                if len(candidate) > len(lines):
+                    lines = candidate
                 break
     if not findings:
         status = getattr(getattr(answer, "status", None), "value", None) or (answer.get("status") if isinstance(answer, dict) else None)
         if status == "needs_clarification":
-            lines.append("A clarification will help me answer accurately.")
+            candidate = _dedupe_response_parts(
+                [*lines, "A clarification will help me answer accurately."]
+            )
+            if len(candidate) > len(lines):
+                lines = candidate
         unavailable = getattr(answer, "unavailable_items", None) or (answer.get("unavailable_items", []) if isinstance(answer, dict) else [])
         limitations = getattr(answer, "limitations", None) or (answer.get("limitations", []) if isinstance(answer, dict) else [])
         details = [str(item) for item in [*unavailable, *limitations] if item]
-        if details:
-            lines.extend(details[:3])
+        added = 0
+        for detail in details:
+            candidate = _dedupe_response_parts([*lines, detail])
+            if len(candidate) > len(lines):
+                lines = candidate
+                added += 1
+                if added >= 3:
+                    break
     if len(lines) == 1 and not lines[0]:
         return "I couldn't find enough verified information to answer that yet."
     return "\n\n".join(lines)

@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from pakfin.research.graph import build_research_graph, conversation_intent, is_conversation_question
+from pakfin.research.graph import (
+    _OFF_TOPIC_REPLY,
+    build_research_graph,
+    conversation_intent,
+    is_conversation_question,
+)
+from pakfin.ui.views import _natural_answer
 
 
 def _conversation_graph():
@@ -41,10 +47,53 @@ def test_off_topic_request_returns_polite_financial_focus_reply() -> None:
 
     answer = result["answer"]
     assert answer["status"] == "unavailable"
-    assert "focused specifically on financial research" in answer["summary"]
+    assert answer["summary"] == _OFF_TOPIC_REPLY
+    assert "falls outside the scope of PakFin" in answer["summary"]
     assert answer["findings"] == []
     assert answer["source_references"] == []
     assert conversation_intent("give me a biryani recipe")[0] == "off_topic"
+
+
+def test_typoed_off_topic_travel_request_gets_one_short_refusal() -> None:
+    graph = _conversation_graph()
+    question = "i wnat vesit mareey please give me the trap plan"
+
+    assert conversation_intent(question) == ("off_topic", _OFF_TOPIC_REPLY)
+    result = graph.invoke({"question": question})
+    answer = result["answer"]
+
+    assert answer["status"] == "unavailable"
+    assert answer["summary"] == _OFF_TOPIC_REPLY
+    assert _natural_answer(answer) == _OFF_TOPIC_REPLY
+    assert "\n\n" not in _natural_answer(answer)
+    assert answer["findings"] == []
+    assert answer["source_references"] == []
+
+
+def test_duplicate_disclaimer_is_not_repeated_in_rendered_answer() -> None:
+    disclaimer = (
+        "PakFin provides general financial research information, not personalized "
+        "investment advice, and cannot guarantee returns."
+    )
+    answer = {
+        "status": "unavailable",
+        "summary": disclaimer,
+        "findings": [],
+        "unavailable_items": [disclaimer],
+        "limitations": [disclaimer],
+    }
+
+    rendered = _natural_answer(answer)
+
+    assert rendered == disclaimer
+    assert rendered.count("not personalized investment advice") == 1
+
+
+def test_random_entity_request_is_off_topic_but_financial_entity_is_not() -> None:
+    assert conversation_intent("tell me about virat kohli")[0] == "off_topic"
+    assert conversation_intent("who is leonardo dicaprio")[0] == "off_topic"
+    assert is_conversation_question("tell me about HBL") is False
+    assert is_conversation_question("tell me about HBL stock") is False
 
 
 @pytest.mark.parametrize(

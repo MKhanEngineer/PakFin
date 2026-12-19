@@ -225,6 +225,7 @@ def chat(request: ChatRequest) -> ChatResponse:
     summary = str(answer_data.get("summary") or "")
     sources = _extract_sources(answer)
     rendered = _render_answer(answer)
+    trace_dict = trace.to_dict()
 
     try:
         if status.lower() in {"complete", "partial"}:
@@ -240,11 +241,16 @@ def chat(request: ChatRequest) -> ChatResponse:
                     summary=summary,
                     status=status,
                     symbols=memory_payload["symbols"],
+                    rendered=rendered,
+                    sources=sources,
+                    tool_names=list(trace_dict.get("tool_names") or []),
+                    model_calls=int(trace_dict.get("model_calls") or 0),
+                    latency_s=round(float(trace_dict.get("latency_seconds") or 0.0), 3),
+                    thread_id=request.thread_id,
                 )
     except Exception:
         logger.exception("Failed to persist long-term memory finding")
 
-    trace_dict = trace.to_dict()
     return ChatResponse(
         answer=rendered,
         status=status,
@@ -255,14 +261,58 @@ def chat(request: ChatRequest) -> ChatResponse:
     )
 
 
+def _saved_finding(entry: Any, index: int = 0) -> dict[str, Any] | None:
+    if not isinstance(entry, dict):
+        return None
+    timestamp = entry.get("timestamp")
+    finding_id = entry.get("finding_id") or timestamp or f"finding-{index}"
+    summary = str(entry.get("summary") or "")
+    rendered = entry.get("rendered")
+    return {
+        **entry,
+        "finding_id": str(finding_id),
+        "question": str(entry.get("question") or ""),
+        "summary": summary,
+        "rendered": str(rendered) if rendered else summary,
+        "status": str(entry.get("status") or ""),
+        "symbols": list(entry.get("symbols") or []),
+        "sources": list(entry.get("sources") or []),
+        "tool_names": list(entry.get("tool_names") or []),
+        "model_calls": int(entry.get("model_calls") or 0),
+        "latency_s": float(entry.get("latency_s") or 0.0),
+        "thread_id": entry.get("thread_id"),
+    }
+
+
 @app.get("/api/memory")
 def memory() -> dict[str, Any]:
     data = load_memory()
     findings = data.get("past_findings", [])
+    saved = [
+        item
+        for item in (
+            _saved_finding(entry, index)
+            for index, entry in enumerate(findings if isinstance(findings, list) else [])
+        )
+        if item is not None
+    ]
     return {
         "watched_symbols": get_watched_symbols(),
-        "past_findings": findings[:10] if isinstance(findings, list) else [],
+        "past_findings": saved[:10],
     }
+
+
+@app.get("/api/memory/findings/{finding_id:path}")
+def saved_finding(finding_id: str) -> dict[str, Any]:
+    data = load_memory()
+    findings = data.get("past_findings", [])
+    for index, entry in enumerate(findings if isinstance(findings, list) else []):
+        item = _saved_finding(entry, index)
+        if item is None:
+            continue
+        if item.get("finding_id") == finding_id or item.get("timestamp") == finding_id:
+            return {"finding": item}
+    raise HTTPException(status_code=404, detail="Saved finding not found")
 
 
 @app.post("/api/memory/symbols")

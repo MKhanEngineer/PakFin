@@ -503,3 +503,19 @@ Exported exact installed `.venv` versions to `requirements.txt` (minus the edita
 - `PYTHONPATH=src .venv/bin/python -m pytest -q`: **187 passed, 1 warning in 13.12s**.
 - `cd frontend && npm run build`: succeeded with zero TypeScript/build errors.
 - Fresh API smoke on port 8010: both test questions returned `tools: []`, `sources: []`, `model_calls: 0`; memory findings count stayed 25 → 25; `data/long_term_memory.json` contains no greeting/ABC/recipe entries.
+
+## 2026-12-19 — Warm off-topic refusals, disclaimer deduplication, and saved-history loading
+
+### Changes
+
+- `src/pakfin/research/graph.py`: expanded deterministic off-topic/greeting routing with typo-tolerant matching and random-entity detection before interpretation; off-topic replies now return one short warm paragraph and greetings are briefer; removed duplicated advice disclaimer limitation.
+- `src/pakfin/ui/views.py`: deduplicated repeated summary/unavailable/limitation text in `_natural_answer` and passed saved-finding transcript metadata to memory.
+- `src/pakfin/memory.py`, `api.py`: persisted rendered response, sources, tool names, model calls, latency, thread ID, and finding ID in saved findings; normalized `GET /api/memory` entries and added `GET /api/memory/findings/{finding_id}`.
+- `frontend/src/app/page.tsx`: wired Saved Findings clicks to restore query/response/sources/trace/thread context, with loading and empty-transcript notices; preserved thread/session state across item switches and `+ New Chat`.
+- `tests/unit/test_conversation_intents.py`, `tests/unit/test_memory_history.py`: added tests for typo/random-entity refusals, single-paragraph reply, disclaimer deduplication, and saved-history metadata routes.
+
+### Verification
+
+- `PYTHONPATH=src .venv/bin/python -m pytest -q`: **192 passed, 1 warning in 3.30s**.
+- `cd frontend && npm run build`: succeeded with zero TypeScript/build errors.
+- Exact reply for `"i wnat vesit mareey please give me the trap plan"`: `I can't assist with this, as it falls outside the scope of PakFin—I'm here to help with PSX stocks, live gold prices, and market research.`
